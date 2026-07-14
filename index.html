@@ -1,0 +1,3114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>影刃 - 跑酷斩击</title>
+    <style>
+        :root {
+            --bg: #0a0a0f;
+        }
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #0a0a0f;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+            cursor: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        canvas {
+            display: block;
+            border: 2px solid #1a1a2e;
+            border-radius: 4px;
+            box-shadow: 0 0 60px rgba(100, 100, 255, 0.15), 0 0 120px rgba(0, 0, 0, 0.5);
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <script>
+        (function() {
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+
+            // --- 画布尺寸 ---
+            const W = 1200;
+            const H = 700;
+            canvas.width = W;
+            canvas.height = H;
+
+            // --- 世界尺寸 ---
+            const WORLD_W = 4200;
+            const WORLD_H = 1700;
+
+            // --- 游戏状态 ---
+            const STATE = { MENU: 'menu', PLAYING: 'playing', PAUSED: 'paused', VICTORY: 'victory',
+                'game_over': 'game_over' };
+            let gameState = STATE.MENU;
+            let gameTime = 0;
+            let victoryTime = 0;
+            let autoReturnTimer = 0;
+            let showFurnace = false;
+            let showTrash = false;
+
+            // --- 按钮系统（通关条件）---
+            let goalButtons = [];
+            let buttonsActivated = 0;
+            const TOTAL_BUTTONS = 3;
+
+            // --- 敌人子弹 ---
+            let enemyBullets = [];
+
+            // --- 难度选择 ---
+            const DIFFICULTY_NAMES = ['简单', '普通', '中等', '困难', '地狱'];
+            const DIFFICULTY_CONFIG = [
+                { name: '简单', minEnemies: 10, maxEnemies: 30, keepEnemies: 5, spawnRate: 0.3, color: '#4eff4e',
+                    enemyStatMultiplier: 1.0, eliteChance: 0, bossChance: 0, bossRespawnChance: 0 },
+                { name: '普通', minEnemies: 40, maxEnemies: 60, keepEnemies: 8, spawnRate: 0.6, color: '#ffe040',
+                    enemyStatMultiplier: 1.2, eliteChance: 0.20, bossChance: 0, bossRespawnChance: 0 },
+                { name: '中等', minEnemies: 70, maxEnemies: 100, keepEnemies: 14, spawnRate: 1.0, color: '#ff8840',
+                    enemyStatMultiplier: 1.5, eliteChance: 0.40, bossChance: 0, bossRespawnChance: 0,
+                    shooterChance: 0.30 },
+                { name: '困难', minEnemies: 100, maxEnemies: 200, keepEnemies: 22, spawnRate: 1.5,
+                    color: '#ff4040', enemyStatMultiplier: 2.0, eliteChance: 0.50, bossChance: 0.04,
+                    bossRespawnChance: 0.03, shooterChance: 0.35 },
+                { name: '地狱', minEnemies: 300, maxEnemies: 450, keepEnemies: 35, spawnRate: 2.5,
+                    color: '#ff00cc', enemyStatMultiplier: 3.0, eliteChance: 0.95, bossChance: 0.12,
+                    bossRespawnChance: 0.10, shooterChance: 0.40 },
+            ];
+            let selectedDifficulty = 1;
+
+            // --- 相机 ---
+            let camera = { x: 0, y: 0, targetX: 0, targetY: 0, w: W, h: H };
+
+            // --- 输入 ---
+            const keys = {};
+            const keyTimestamps = { w: 0, a: 0, s: 0, d: 0 };
+            let mouseWorldX = 0;
+            let mouseWorldY = 0;
+            let mouseScreenX = W / 2;
+            let mouseScreenY = H / 2;
+            let mouseDown = false;
+            let shiftPressed = false;
+
+            // --- 货币与属性 ---
+            let gold = 200;
+            let baseStats = { maxHp: 100, attack: 15, defense: 3, critRate: 0.08, moveSpeed: 320 };
+            let upgradeLevels = { hp: 0, attack: 0, crit: 0, speed: 0 };
+            let upgradeCosts = { hp: 50, attack: 60, crit: 70, speed: 55 };
+
+            // --- 装备系统 ---
+            const SLOT_NAMES = ['武器', '头盔', '护甲', '鞋子', '饰品'];
+            const SLOT_TYPES = ['weapon', 'helmet', 'armor', 'boots', 'accessory'];
+            const QUALITY_NAMES = ['普通', '稀有', '精良', '史诗', '传说'];
+            const QUALITY_COLORS = ['#c0c0c0', '#4eff4e', '#4eaaff', '#c44eff', '#ffaa00'];
+            const QUALITY_COLORS_HEX = ['#c0c0c0', '#4eff4e', '#4eaaff', '#c44eff', '#ffaa00'];
+            const QUALITY_MULTIPLIERS = [1.0, 1.4, 1.9, 2.6, 3.5];
+            const QUALITY_EXP_BASE = [12, 28, 55, 100, 180];
+
+            const WORD_POOL = [
+                { name: '吸血', desc: '攻击回复伤害8%的生命', effect: 'lifesteal', value: 0.08, icon: '🩸' },
+                { name: '暴击率+', desc: '暴击率提升6%', effect: 'critUp', value: 0.06, icon: '💥' },
+                { name: '攻击力+', desc: '攻击力提升20%', effect: 'atkUp', value: 0.20, icon: '⚔️' },
+                { name: '移速+', desc: '移动速度提升12%', effect: 'spdUp', value: 0.12, icon: '💨' },
+                { name: '击杀回血', desc: '击杀敌人回复15点生命', effect: 'killHeal', value: 15, icon: '💚' },
+                { name: '荆棘', desc: '受到伤害时反弹25%', effect: 'thorns', value: 0.25, icon: '🌿' },
+                { name: '韧性', desc: '最大生命值提升18%', effect: 'hpUp', value: 0.18, icon: '🛡️' },
+                { name: '迅捷', desc: '冲刺冷却减少30%', effect: 'dashCd', value: 0.30, icon: '⚡' },
+            ];
+
+            let inventory = [];
+            let equippedSlots = [null, null, null, null, null];
+            let inventoryScrollOffset = 0;
+            let furnaceScrollOffset = 0;
+            let trashScrollOffset = 0;
+            let selectedInventoryIndex = -1;
+            let trashSelectedIndices = new Set();
+
+            // --- 熔炉系统 ---
+            let furnaceSlots = [null, null, null, null];
+            let dragItem = null;
+            let dragFromSource = null;
+            let dragFromIndex = -1;
+            let dragScreenX = 0;
+            let dragScreenY = 0;
+            let isDragging = false;
+
+            function generateEquipment(qualityOverride = null) {
+                let quality;
+                if (qualityOverride !== null) {
+                    quality = qualityOverride;
+                } else {
+                    const r = Math.random();
+                    if (r < 0.50) quality = 0;
+                    else if (r < 0.75) quality = 1;
+                    else if (r < 0.90) quality = 2;
+                    else if (r < 0.97) quality = 3;
+                    else quality = 4;
+                }
+                const slotTypeIdx = Math.floor(Math.random() * 5);
+                const baseName = SLOT_NAMES[slotTypeIdx];
+                const qualityName = QUALITY_NAMES[quality];
+                const name = qualityName + ' ' + baseName;
+                const statBonus = {
+                    attack: slotTypeIdx === 0 ? Math.floor(5 + quality * 6 + Math.random() * 10) : Math.floor(1 +
+                        quality * 2 + Math.random() * 3),
+                    defense: slotTypeIdx === 2 ? Math.floor(3 + quality * 4 + Math.random() * 6) : Math.floor(0.5 +
+                        quality * 1.5),
+                    maxHp: (slotTypeIdx === 1 || slotTypeIdx === 2) ? Math.floor(8 + quality * 7 + Math.random() *
+                        10) : Math.floor(2 + quality * 3),
+                    critRate: slotTypeIdx === 4 ? (0.02 + quality * 0.025) : (0.005 + quality * 0.008),
+                    moveSpeed: slotTypeIdx === 3 ? Math.floor(8 + quality * 10 + Math.random() * 15) : 0,
+                };
+                let words = [];
+                if (Math.random() < 0.30 + quality * 0.08) {
+                    words.push(WORD_POOL[Math.floor(Math.random() * WORD_POOL.length)]);
+                }
+                return {
+                    id: Date.now() + Math.random() * 10000,
+                    slotType: slotTypeIdx,
+                    slotTypeName: SLOT_NAMES[slotTypeIdx],
+                    name: name,
+                    quality: quality,
+                    qualityName: qualityName,
+                    qualityColor: QUALITY_COLORS[quality],
+                    statBonus: statBonus,
+                    words: words,
+                    sellPrice: 10 + quality * 25 + Math.floor(Math.random() * 20) + (words.length > 0 ? 15 : 0),
+                    enhanceLevel: 0,
+                    enhanceExp: 0,
+                    enhanceExpNeeded: 30,
+                };
+            }
+
+            function getEnhanceExpNeeded(level) {
+                return Math.floor(30 * Math.pow(2, level));
+            }
+
+            function initInventory() {
+                inventory = [];
+                for (let i = 0; i < 8; i++) {
+                    inventory.push(generateEquipment(Math.floor(Math.random() * 3)));
+                }
+                for (let s = 0; s < 5; s++) {
+                    const eq = generateEquipment(s === 0 ? 2 : Math.floor(Math.random() * 2));
+                    eq.slotType = s;
+                    eq.slotTypeName = SLOT_NAMES[s];
+                    eq.name = QUALITY_NAMES[eq.quality] + ' ' + SLOT_NAMES[s];
+                    equippedSlots[s] = eq;
+                }
+            }
+
+            function migrateEquipment(eq) {
+                if (eq.enhanceLevel === undefined) eq.enhanceLevel = 0;
+                if (eq.enhanceExp === undefined) eq.enhanceExp = 0;
+                if (eq.enhanceExpNeeded === undefined) eq.enhanceExpNeeded = getEnhanceExpNeeded(eq.enhanceLevel || 0);
+                if (eq.words === undefined) {
+                    if (eq.word) {
+                        eq.words = [eq.word];
+                    } else {
+                        eq.words = [];
+                    }
+                }
+                if (eq.word !== undefined) {
+                    delete eq.word;
+                }
+                if (eq.sellPrice === undefined) {
+                    eq.sellPrice = 10 + (eq.quality || 0) * 25 + Math.floor(Math.random() * 20) + (eq.words && eq.words
+                        .length > 0 ? 15 : 0);
+                }
+                return eq;
+            }
+
+            // --- 存档系统 ---
+            function saveGame() {
+                const saveData = {
+                    gold: gold,
+                    baseStats: baseStats,
+                    upgradeLevels: upgradeLevels,
+                    upgradeCosts: upgradeCosts,
+                    equippedSlots: equippedSlots,
+                    inventory: inventory,
+                    selectedDifficulty: selectedDifficulty,
+                };
+                try {
+                    localStorage.setItem('shadow_blade_save', JSON.stringify(saveData));
+                    console.log('💾 游戏已存档');
+                } catch (e) {
+                    console.log('存档失败:', e);
+                }
+            }
+
+            function loadGame() {
+                try {
+                    const saved = localStorage.getItem('shadow_blade_save');
+                    if (saved) {
+                        const data = JSON.parse(saved);
+                        gold = data.gold || 200;
+                        baseStats = data.baseStats || { maxHp: 100, attack: 15, defense: 3, critRate: 0.08,
+                            moveSpeed: 320 };
+                        upgradeLevels = data.upgradeLevels || { hp: 0, attack: 0, crit: 0, speed: 0 };
+                        upgradeCosts = data.upgradeCosts || { hp: 50, attack: 60, crit: 70, speed: 55 };
+                        equippedSlots = data.equippedSlots || [null, null, null, null, null];
+                        inventory = data.inventory || [];
+                        selectedDifficulty = data.selectedDifficulty !== undefined ? data.selectedDifficulty : 1;
+                        for (const eq of inventory) migrateEquipment(eq);
+                        for (const eq of equippedSlots) { if (eq) migrateEquipment(eq); }
+                        console.log('📂 存档已加载');
+                        return true;
+                    }
+                } catch (e) {
+                    console.log('加载存档失败:', e);
+                }
+                return false;
+            }
+
+            function clearSave() {
+                try {
+                    localStorage.removeItem('shadow_blade_save');
+                    console.log('🗑 存档已清除');
+                } catch (e) {}
+            }
+
+            if (!loadGame()) {
+                initInventory();
+            } else {
+                if (!inventory || inventory.length === 0) {
+                    for (let i = 0; i < 8; i++) {
+                        inventory.push(generateEquipment(Math.floor(Math.random() * 3)));
+                    }
+                }
+                for (const eq of inventory) migrateEquipment(eq);
+                for (let s = 0; s < 5; s++) {
+                    if (!equippedSlots[s]) {
+                        const eq = generateEquipment(s === 0 ? 2 : Math.floor(Math.random() * 2));
+                        eq.slotType = s;
+                        eq.slotTypeName = SLOT_NAMES[s];
+                        eq.name = QUALITY_NAMES[eq.quality] + ' ' + SLOT_NAMES[s];
+                        equippedSlots[s] = eq;
+                    } else {
+                        migrateEquipment(equippedSlots[s]);
+                    }
+                }
+            }
+
+            function getEquippedStats() {
+                let bonusAtk = 0,
+                    bonusDef = 0,
+                    bonusHp = 0,
+                    bonusCrit = 0,
+                    bonusSpd = 0;
+                let words = [];
+                for (const eq of equippedSlots) {
+                    if (!eq) continue;
+                    const enhMult = 1 + (eq.enhanceLevel || 0) * 0.06;
+                    bonusAtk += Math.floor((eq.statBonus.attack || 0) * enhMult);
+                    bonusDef += Math.floor((eq.statBonus.defense || 0) * enhMult);
+                    bonusHp += Math.floor((eq.statBonus.maxHp || 0) * enhMult);
+                    bonusCrit += (eq.statBonus.critRate || 0) * enhMult;
+                    bonusSpd += Math.floor((eq.statBonus.moveSpeed || 0) * enhMult);
+                    if (eq.words && eq.words.length > 0) {
+                        for (const w of eq.words) words.push(w);
+                    }
+                }
+                return { bonusAtk, bonusDef, bonusHp, bonusCrit, bonusSpd, words };
+            }
+
+            function getPlayerEffectiveStats() {
+                const eq = getEquippedStats();
+                const lifestealValue = eq.words.filter(w => w.effect === 'lifesteal').reduce((s, w) => s + w.value, 0);
+                const critUpValue = eq.words.filter(w => w.effect === 'critUp').reduce((s, w) => s + w.value, 0);
+                const atkUpValue = eq.words.filter(w => w.effect === 'atkUp').reduce((s, w) => s + w.value, 0);
+                const spdUpValue = eq.words.filter(w => w.effect === 'spdUp').reduce((s, w) => s + w.value, 0);
+                const hpUpValue = eq.words.filter(w => w.effect === 'hpUp').reduce((s, w) => s + w.value, 0);
+                const dashCdValue = eq.words.filter(w => w.effect === 'dashCd').reduce((s, w) => s + w.value, 0);
+                const thornsValue = eq.words.filter(w => w.effect === 'thorns').reduce((s, w) => s + w.value, 0);
+                const killHealValue = eq.words.filter(w => w.effect === 'killHeal').reduce((s, w) => s + w.value, 0);
+
+                return {
+                    maxHp: Math.floor((baseStats.maxHp + eq.bonusHp) * (1 + hpUpValue)),
+                    attack: Math.floor((baseStats.attack + eq.bonusAtk) * (1 + atkUpValue)),
+                    defense: Math.floor(baseStats.defense + eq.bonusDef),
+                    critRate: Math.min(0.75, baseStats.critRate + eq.bonusCrit + critUpValue),
+                    moveSpeed: Math.floor((baseStats.moveSpeed + eq.bonusSpd) * (1 + spdUpValue)),
+                    words: eq.words,
+                    lifestealValue: lifestealValue,
+                    thornsValue: thornsValue,
+                    killHealValue: killHealValue,
+                    dashCdValue: dashCdValue,
+                };
+            }
+
+            // --- 玩家 ---
+            let player = {
+                x: 200,
+                y: 900,
+                w: 28,
+                h: 44,
+                vx: 0,
+                vy: 0,
+                hp: 100,
+                maxHp: 100,
+                onGround: false,
+                facingAngle: 0,
+                attackCooldown: 0,
+                attackAnim: 0,
+                attackType: 0,
+                attackFrame: 0,
+                dashCooldown: 0,
+                dashActive: 0,
+                dashDirX: 0,
+                dashDirY: 0,
+                invincible: 0,
+                trailPositions: [],
+                jumpCount: 0,
+                jumpPressed: false,
+                wWasDown: false,
+                dotEffects: [],
+            };
+
+            function resetPlayer() {
+                const stats = getPlayerEffectiveStats();
+                player.x = 200;
+                player.y = 900;
+                player.vx = 0;
+                player.vy = 0;
+                player.hp = stats.maxHp;
+                player.maxHp = stats.maxHp;
+                player.onGround = false;
+                player.facingAngle = 0;
+                player.attackCooldown = 0;
+                player.attackAnim = 0;
+                player.attackType = 0;
+                player.attackFrame = 0;
+                player.dashCooldown = 0;
+                player.dashActive = 0;
+                player.invincible = 0;
+                player.trailPositions = [];
+                player.jumpCount = 0;
+                player.jumpPressed = false;
+                player.wWasDown = false;
+                player.dotEffects = [];
+                camera.x = player.x - W / 2;
+                camera.y = player.y - H / 2;
+                camera.targetX = camera.x;
+                camera.targetY = camera.y;
+                gameTime = 0;
+                slashProjectiles = [];
+                enemyBullets = [];
+                buttonsActivated = 0;
+                for (const btn of goalButtons) {
+                    btn.pressed = false;
+                }
+            }
+
+            // --- 地图 ---
+            let platforms = [];
+            let mapDecorations = [];
+
+            function generateMap() {
+                platforms = [];
+                platforms.push({ x: 0, y: 1400, w: 4200, h: 300, type: 'ground' });
+                platforms.push({ x: 150, y: 1150, w: 180, h: 20, type: 'platform' });
+                platforms.push({ x: 400, y: 1080, w: 200, h: 20, type: 'platform' });
+                platforms.push({ x: 680, y: 1000, w: 180, h: 20, type: 'platform' });
+                platforms.push({ x: 950, y: 1100, w: 220, h: 20, type: 'platform' });
+                platforms.push({ x: 1250, y: 1020, w: 200, h: 20, type: 'platform' });
+                platforms.push({ x: 1550, y: 950, w: 180, h: 20, type: 'platform' });
+                platforms.push({ x: 1800, y: 1080, w: 250, h: 20, type: 'platform' });
+                platforms.push({ x: 2150, y: 1000, w: 200, h: 20, type: 'platform' });
+                platforms.push({ x: 2450, y: 920, w: 180, h: 20, type: 'platform' });
+                platforms.push({ x: 2700, y: 1050, w: 220, h: 20, type: 'platform' });
+                platforms.push({ x: 3000, y: 960, w: 200, h: 20, type: 'platform' });
+                platforms.push({ x: 3300, y: 1100, w: 180, h: 20, type: 'platform' });
+                platforms.push({ x: 3600, y: 1000, w: 200, h: 20, type: 'platform' });
+                platforms.push({ x: 3900, y: 1050, w: 200, h: 20, type: 'platform' });
+                platforms.push({ x: 250, y: 820, w: 150, h: 18, type: 'platform' });
+                platforms.push({ x: 550, y: 750, w: 160, h: 18, type: 'platform' });
+                platforms.push({ x: 850, y: 700, w: 150, h: 18, type: 'platform' });
+                platforms.push({ x: 1150, y: 780, w: 170, h: 18, type: 'platform' });
+                platforms.push({ x: 1450, y: 680, w: 160, h: 18, type: 'platform' });
+                platforms.push({ x: 1750, y: 750, w: 180, h: 18, type: 'platform' });
+                platforms.push({ x: 2050, y: 650, w: 160, h: 18, type: 'platform' });
+                platforms.push({ x: 2350, y: 720, w: 170, h: 18, type: 'platform' });
+                platforms.push({ x: 2650, y: 680, w: 150, h: 18, type: 'platform' });
+                platforms.push({ x: 2950, y: 750, w: 180, h: 18, type: 'platform' });
+                platforms.push({ x: 3250, y: 660, w: 160, h: 18, type: 'platform' });
+                platforms.push({ x: 3550, y: 720, w: 170, h: 18, type: 'platform' });
+                platforms.push({ x: 3850, y: 650, w: 180, h: 18, type: 'platform' });
+                platforms.push({ x: 700, y: 550, w: 140, h: 16, type: 'platform' });
+                platforms.push({ x: 1600, y: 520, w: 150, h: 16, type: 'platform' });
+                platforms.push({ x: 2500, y: 500, w: 140, h: 16, type: 'platform' });
+                platforms.push({ x: 3400, y: 530, w: 150, h: 16, type: 'platform' });
+                platforms.push({ x: 600, y: 1280, w: 30, h: 120, type: 'wall' });
+                platforms.push({ x: 1300, y: 1260, w: 30, h: 140, type: 'wall' });
+                platforms.push({ x: 2000, y: 1300, w: 30, h: 100, type: 'wall' });
+                platforms.push({ x: 2700, y: 1270, w: 30, h: 130, type: 'wall' });
+                platforms.push({ x: 3500, y: 1290, w: 30, h: 110, type: 'wall' });
+                platforms.push({ x: 3800, y: 1280, w: 30, h: 120, type: 'wall' });
+                mapDecorations = [];
+                for (let i = 0; i < 60; i++) {
+                    mapDecorations.push({
+                        x: Math.random() * WORLD_W,
+                        y: 1350 + Math.random() * 300,
+                        w: 10 + Math.random() * 40,
+                        h: 10 + Math.random() * 50,
+                        color: `hsl(${20+Math.random()*30},${30+Math.random()*20}%,${15+Math.random()*25}%)`,
+                    });
+                }
+                mapDecorations.push({ x: 4050, y: 1320, w: 60, h: 80, color: '#ffdd00', isGoal: true });
+
+                // --- 初始化按钮（分布在不同平台上）---
+                goalButtons = [
+                    { x: 500, y: 1060, w: 28, h: 28, pressed: false, label: '🔘', platRef: platforms[2] },
+                    { x: 1640, y: 930, w: 28, h: 28, pressed: false, label: '🔘', platRef: platforms[6] },
+                    { x: 2810, y: 1030, w: 28, h: 28, pressed: false, label: '🔘', platRef: platforms[10] },
+                ];
+                buttonsActivated = 0;
+            }
+            generateMap();
+
+            // --- 敌人 ---
+            let enemies = [];
+            const ENEMY_TYPES = [
+                { name: '暗影喽啰', hp: 40, attack: 10, speed: 100, w: 26, h: 40, color: '#e04040', xpGold: 15,
+                    detectRange: 350, isElite: false, isBoss: false },
+                { name: '铠甲守卫', hp: 75, attack: 18, speed: 70, w: 30, h: 46, color: '#d08040', xpGold: 28,
+                    detectRange: 300, isElite: false, isBoss: false },
+                { name: '精英刺客', hp: 55, attack: 22, speed: 160, w: 24, h: 36, color: '#c040c0', xpGold: 35,
+                    detectRange: 400, isElite: false, isBoss: false },
+                { name: '重装战士', hp: 120, attack: 14, speed: 55, w: 34, h: 50, color: '#6070c0', xpGold: 40,
+                    detectRange: 280, isElite: false, isBoss: false },
+            ];
+            const ELITE_TYPE = { name: '暗影精英', hp: 180, attack: 55, speed: 90, w: 34, h: 50, color: '#ff6040',
+                xpGold: 80, detectRange: 420, isElite: true, isBoss: false, dotDamage: 12, dotDuration: 3.0,
+                dotTickInterval: 0.5 };
+            const SHOOTER_ELITE_TYPE = { name: '暗影射手', hp: 150, attack: 40, speed: 75, w: 30, h: 46, color: '#cc44ff',
+                xpGold: 90, detectRange: 450, isElite: true, isBoss: false, dotDamage: 10, dotDuration: 2.5,
+                dotTickInterval: 0.5, isShooter: true, shootCooldownMin: 1.5, shootCooldownMax: 2.8,
+                bulletSpeed: 420, bulletDamage: 18, bulletColor: '#dd66ff' };
+            const BOSS_TYPE = { name: '暗影领主', hp: 2560, attack: 110, speed: 38, w: 62, h: 94, color: '#ff0040',
+                xpGold: 350, detectRange: 500, isElite: false, isBoss: true, dotDamage: 22, dotDuration: 3.5,
+                dotTickInterval: 0.5 };
+
+            function createEnemyFromType(type, x, y, statMultiplier = 1.0) {
+                const baseHp = type.isBoss ? type.hp : Math.floor(type.hp * statMultiplier);
+                const baseAtk = type.isBoss ? type.attack : Math.floor(type.attack * statMultiplier);
+                const enemy = {
+                    x: x,
+                    y: y - type.h,
+                    w: type.w,
+                    h: type.h,
+                    vx: 0,
+                    vy: 0,
+                    hp: baseHp,
+                    maxHp: baseHp,
+                    attack: baseAtk,
+                    speed: type.speed + Math.random() * 40 * (type.isBoss ? 0.3 : 1),
+                    color: type.color,
+                    name: type.name,
+                    xpGold: type.xpGold + Math.floor(Math.random() * (type.isBoss ? 50 : 10)),
+                    detectRange: type.detectRange,
+                    aiState: 'idle',
+                    aiTimer: 0,
+                    patrolTarget: { x: x + (Math.random() - 0.5) * 300, y: y - type.h },
+                    attackCooldown: 0,
+                    onGround: false,
+                    hurtFlash: 0,
+                    stunTimer: 0,
+                    isElite: type.isElite || false,
+                    isBoss: type.isBoss || false,
+                    dotDamage: type.dotDamage || 0,
+                    dotDuration: type.dotDuration || 0,
+                    dotTickInterval: type.dotTickInterval || 0.5,
+                    isShooter: type.isShooter || false,
+                    shootCooldownMin: type.shootCooldownMin || 0,
+                    shootCooldownMax: type.shootCooldownMax || 0,
+                    shootTimer: type.isShooter ? (1.0 + Math.random() * 2.5) : 0,
+                    bulletSpeed: type.bulletSpeed || 400,
+                    bulletDamage: type.bulletDamage || 15,
+                    bulletColor: type.bulletColor || '#ff66cc',
+                };
+                return enemy;
+            }
+
+            function spawnEnemies() {
+                enemies = [];
+                enemyBullets = [];
+                buttonsActivated = 0;
+                for (const btn of goalButtons) {
+                    btn.pressed = false;
+                }
+                const diffConfig = DIFFICULTY_CONFIG[selectedDifficulty];
+                const statMult = diffConfig.enemyStatMultiplier;
+                const targetCount = diffConfig.minEnemies + Math.floor(Math.random() * (diffConfig.maxEnemies -
+                    diffConfig.minEnemies + 1));
+                const spawnPoints = [];
+                for (let i = 0; i < targetCount; i++) {
+                    const randX = 150 + Math.random() * (WORLD_W - 300);
+                    const randY = 500 + Math.random() * 870;
+                    spawnPoints.push({ x: randX, y: randY });
+                }
+                for (let i = 0; i < Math.floor(targetCount * 0.4); i++) {
+                    spawnPoints.push({ x: 150 + Math.random() * (WORLD_W - 300), y: 1370 });
+                }
+                for (let i = 0; i < Math.floor(targetCount * 0.3); i++) {
+                    const platY = 900 + Math.random() * 250;
+                    spawnPoints.push({ x: 150 + Math.random() * (WORLD_W - 300), y: platY });
+                }
+                for (const sp of spawnPoints) {
+                    const roll = Math.random();
+                    if (roll < diffConfig.bossChance && (selectedDifficulty >= 3)) {
+                        const enemy = createEnemyFromType(BOSS_TYPE, sp.x, sp.y, statMult);
+                        enemies.push(enemy);
+                    } else if (roll < diffConfig.eliteChance + diffConfig.bossChance && diffConfig.eliteChance > 0) {
+                        // 中等难度以上，精英怪有概率是射手
+                        const shooterChance = diffConfig.shooterChance || 0;
+                        if (selectedDifficulty >= 2 && Math.random() < shooterChance) {
+                            const enemy = createEnemyFromType(SHOOTER_ELITE_TYPE, sp.x, sp.y, statMult);
+                            enemies.push(enemy);
+                        } else {
+                            const enemy = createEnemyFromType(ELITE_TYPE, sp.x, sp.y, statMult);
+                            enemies.push(enemy);
+                        }
+                    } else {
+                        const typeIdx = Math.floor(Math.random() * ENEMY_TYPES.length);
+                        const type = ENEMY_TYPES[typeIdx];
+                        const enemy = createEnemyFromType(type, sp.x, sp.y, statMult);
+                        enemies.push(enemy);
+                    }
+                }
+            }
+            spawnEnemies();
+
+            // --- 特效粒子 ---
+            let particles = [];
+            let slashEffects = [];
+            let damageNumbers = [];
+            let dashTrails = [];
+            let slashProjectiles = [];
+
+            function spawnParticles(x, y, count, color, speed, life) {
+                for (let i = 0; i < count; i++) {
+                    const angle = Math.random() * Math.PI * 2;
+                    const spd = speed * (0.5 + Math.random());
+                    particles.push({
+                        x,
+                        y,
+                        vx: Math.cos(angle) * spd,
+                        vy: Math.sin(angle) * spd - Math.random() * 80,
+                        life,
+                        maxLife: life,
+                        color,
+                        size: 1.5 + Math.random() * 3.5,
+                    });
+                }
+            }
+
+            function spawnSlashEffect(x, y, angle, attackType, scale = 1.0) {
+                slashEffects.push({ x, y, angle, attackType, life: 0.35, maxLife: 0.35, scale, alpha: 1.0 });
+            }
+
+            function spawnDamageNumber(x, y, amount, isCrit) {
+                damageNumbers.push({
+                    x: x + (Math.random() - 0.5) * 30,
+                    y,
+                    amount,
+                    isCrit,
+                    life: 0.8,
+                    maxLife: 0.8,
+                    vy: -120 - Math.random() * 80,
+                });
+            }
+
+            function spawnDashTrail(x, y, alpha) {
+                dashTrails.push({ x, y, alpha, life: 0.35, maxLife: 0.35, w: player.w, h: player.h });
+            }
+
+            function spawnSlashProjectile(x, y, angle, damage) {
+                const speed = 1000;
+                slashProjectiles.push({
+                    x,
+                    y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    life: 0.7,
+                    maxLife: 0.7,
+                    damage: damage,
+                    angle: angle,
+                    w: 55,
+                    h: 20,
+                    hitEnemies: new Set(),
+                    hitButtons: new Set(),
+                });
+            }
+
+            function spawnEnemyBullet(x, y, angle, damage, color, speed) {
+                enemyBullets.push({
+                    x,
+                    y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    life: 2.5,
+                    maxLife: 2.5,
+                    damage: damage,
+                    color: color,
+                    radius: 7,
+                });
+            }
+
+            // --- 碰撞检测 ---
+            function rectsOverlap(a, b) {
+                return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+            }
+
+            function getPlayerBounds(p) {
+                return { x: p.x - p.w / 2, y: p.y - p.h, w: p.w, h: p.h };
+            }
+
+            function resolvePlatformCollision(entity, platform) {
+                const eb = { x: entity.x - entity.w / 2, y: entity.y - entity.h, w: entity.w, h: entity.h };
+                if (!rectsOverlap(eb, platform)) return false;
+                const overlapX = Math.min(eb.x + eb.w, platform.x + platform.w) - Math.max(eb.x, platform.x);
+                const overlapY = Math.min(eb.y + eb.h, platform.y + platform.h) - Math.max(eb.y, platform.y);
+                if (overlapX < overlapY) {
+                    if (eb.x + eb.w / 2 < platform.x + platform.w / 2) {
+                        entity.x = platform.x - entity.w / 2;
+                    } else {
+                        entity.x = platform.x + platform.w + entity.w / 2;
+                    }
+                    entity.vx = 0;
+                } else {
+                    if (eb.y + eb.h / 2 < platform.y + platform.h / 2) {
+                        entity.y = platform.y;
+                        entity.vy = 0;
+                        entity.onGround = true;
+                    } else {
+                        entity.y = platform.y + platform.h + entity.h;
+                        entity.vy = 0;
+                    }
+                }
+                return true;
+            }
+
+            // --- 检测攻击是否命中按钮 ---
+            function checkButtonHit(attackX, attackY, attackRange, attackAngle, attackArc) {
+                for (const btn of goalButtons) {
+                    if (btn.pressed) continue;
+                    const dx = btn.x + btn.w / 2 - attackX;
+                    const dy = btn.y + btn.h / 2 - attackY;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    if (dist < attackRange + btn.w / 2) {
+                        // 检查角度
+                        let angleToBtn = Math.atan2(dy, dx);
+                        let angleDiff = angleToBtn - attackAngle;
+                        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+                        if (Math.abs(angleDiff) < attackArc / 2 + 0.4) {
+                            btn.pressed = true;
+                            buttonsActivated++;
+                            spawnParticles(btn.x + btn.w / 2, btn.y + btn.h / 2, 35, '#ffdd00', 250, 0.7);
+                            spawnDamageNumber(btn.x + btn.w / 2, btn.y, '按钮激活!', true);
+                            spawnSlashEffect(btn.x + btn.w / 2, btn.y + btn.h / 2, 0, 2, 1.2);
+                            console.log(`🔘 按钮已激活! (${buttonsActivated}/${TOTAL_BUTTONS})`);
+                        }
+                    }
+                }
+            }
+
+            // --- 更新函数 ---
+            function updatePlayer(dt) {
+                const stats = getPlayerEffectiveStats();
+                player.maxHp = stats.maxHp;
+                if (player.hp > player.maxHp) player.hp = player.maxHp;
+                const moveSpeed = stats.moveSpeed;
+                const accel = moveSpeed * 8;
+                let inputX = 0;
+                let inputY = 0;
+                if (keys['s'] || keys['arrowdown']) inputY = 1;
+                if (keys['a'] || keys['arrowleft']) inputX = -1;
+                if (keys['d'] || keys['arrowright']) inputX = 1;
+                const wDown = keys['w'] || keys['arrowup'];
+                // 跳跃速度提升至-900，单跳约289像素高度，可从地面到达约1111高度（最矮平台1150可到达）
+                if (wDown && !player.wWasDown && player.jumpCount < 2) {
+                    player.vy = -900;
+                    player.jumpCount++;
+                    player.onGround = false;
+                    player.wWasDown = true;
+                    spawnParticles(player.x, player.y, 10, '#aaddff', 120, 0.28);
+                }
+                if (!wDown) { player.wWasDown = false; }
+                const inputMag = Math.sqrt(inputX * inputX + inputY * inputY);
+                if (inputMag > 1) { inputX /= inputMag;
+                    inputY /= inputMag; }
+                if (player.dashActive > 0) {
+                    player.x += player.dashDirX * dt;
+                    player.y += player.dashDirY * dt;
+                    player.dashActive -= dt;
+                    player.invincible = Math.max(player.invincible, 0.15);
+                    if (player.dashActive <= 0) {
+                        player.vx = player.dashDirX * moveSpeed * 0.5;
+                        player.vy = player.dashDirY * moveSpeed * 0.5;
+                    }
+                    if (Math.random() < 0.7) { spawnDashTrail(player.x, player.y - player.h / 2, 0.7); }
+                } else {
+                    player.vx += inputX * accel * dt;
+                    if (inputX === 0) player.vx *= Math.exp(-10 * dt);
+                    if (inputY === 0 && player.onGround) player.vy *= Math.exp(-10 * dt);
+                    else if (!player.onGround && inputY === 0) player.vy *= Math.exp(-2 * dt);
+                    const maxV = moveSpeed;
+                    const speedMag = Math.sqrt(player.vx * player.vx + player.vy * player.vy);
+                    if (speedMag > maxV && player.dashActive <= 0) {
+                        const scale = maxV / speedMag;
+                        player.vx *= scale;
+                        player.vy *= scale;
+                    }
+                    player.x += player.vx * dt;
+                    if (!player.onGround) { player.vy += 1400 * dt; }
+                    player.y += player.vy * dt;
+                }
+                player.facingAngle = Math.atan2(mouseWorldY - player.y, mouseWorldX - player.x);
+                const wasOnGround = player.onGround;
+                player.onGround = false;
+                const pb = getPlayerBounds(player);
+                for (const plat of platforms) {
+                    if (rectsOverlap(pb, plat)) {
+                        resolvePlatformCollision(player, plat);
+                        const pb2 = getPlayerBounds(player);
+                        pb.x = pb2.x;
+                        pb.y = pb2.y;
+                        pb.w = pb2.w;
+                        pb.h = pb2.h;
+                    }
+                }
+                if (player.onGround && !wasOnGround) { player.jumpCount = 0; }
+                if (player.onGround) { player.jumpCount = 0; }
+                if (player.x < player.w / 2) player.x = player.w / 2;
+                if (player.x > WORLD_W - player.w / 2) player.x = WORLD_W - player.w / 2;
+                if (player.y > WORLD_H) { player.y = WORLD_H;
+                    player.vy = 0;
+                    player.onGround = true;
+                    player.jumpCount = 0; }
+                if (player.y < player.h) { player.y = player.h;
+                    player.vy = 0; }
+                if (player.attackCooldown > 0) player.attackCooldown -= dt;
+                if (player.attackAnim > 0) { player.attackAnim -= dt;
+                    player.attackFrame += dt; }
+                if (player.dashCooldown > 0) player.dashCooldown -= dt;
+                if (player.invincible > 0) player.invincible -= dt;
+                for (const dot of player.dotEffects) {
+                    dot.tickTimer -= dt;
+                    if (dot.tickTimer <= 0) {
+                        dot.tickTimer = dot.tickInterval;
+                        dot.remainingTime -= dot.tickInterval;
+                        player.hp -= dot.damagePerTick;
+                        spawnDamageNumber(player.x, player.y - player.h, dot.damagePerTick, false);
+                        spawnParticles(player.x, player.y - player.h / 2, 3, '#ff4400', 60, 0.25);
+                        if (player.hp <= 0) {
+                            player.hp = 0;
+                            gameState = STATE.GAME_OVER;
+                            autoReturnTimer = 3.0;
+                            saveGame();
+                        }
+                    }
+                }
+                player.dotEffects = player.dotEffects.filter(d => d.remainingTime > 0);
+                player.trailPositions.push({ x: player.x, y: player.y, life: 0.25, maxLife: 0.25 });
+                for (let i = player.trailPositions.length - 1; i >= 0; i--) {
+                    player.trailPositions[i].life -= dt;
+                    if (player.trailPositions[i].life <= 0) player.trailPositions.splice(i, 1);
+                }
+                // 通关检测：需要3个按钮全部按下
+                const goalDeco = mapDecorations.find(d => d.isGoal);
+                if (goalDeco && buttonsActivated >= TOTAL_BUTTONS && player.x > goalDeco.x - 20 && player.y > goalDeco
+                    .y - 30 && player.y < goalDeco.y + goalDeco.h + 30) {
+                    if (gameState === STATE.PLAYING) {
+                        victoryTime = gameTime;
+                        gameState = STATE.VICTORY;
+                        gold += 100;
+                        autoReturnTimer = 3.0;
+                        saveGame();
+                    }
+                }
+            }
+
+            function playerAttack() {
+                if (player.attackCooldown > 0 || player.attackAnim > 0) return;
+                if (player.dashActive > 0) return;
+                player.attackCooldown = 0.35;
+                player.attackAnim = 0.32;
+                player.attackFrame = 0;
+                player.attackType = Math.floor(Math.random() * 4);
+                const angle = player.facingAngle;
+                const cx = player.x + Math.cos(angle) * 20;
+                const cy = player.y - player.h / 2 + Math.sin(angle) * 20;
+                const attackRange = player.attackType === 2 ? 90 : 55;
+                const attackArc = player.attackType === 2 ? 0.6 : 1.8;
+                // 检测按钮
+                checkButtonHit(cx, cy, attackRange, angle, attackArc);
+
+                if (player.attackType === 3) {
+                    spawnSlashEffect(cx, cy, angle, 3, 1.5);
+                    spawnParticles(cx, cy, 25, '#6644cc', 280, 0.4);
+                    const stats = getPlayerEffectiveStats();
+                    const projectileDmg = Math.floor(stats.attack * 2.2);
+                    spawnSlashProjectile(cx, cy, angle, projectileDmg);
+                    player.attackCooldown = 0.5;
+                    player.attackAnim = 0.4;
+                } else {
+                    spawnSlashEffect(cx, cy, angle, player.attackType, 1.0);
+                    spawnParticles(cx, cy, 15, '#ffffff', 200, 0.3);
+                }
+                if (player.attackType === 2) {
+                    player.dashActive = 0.18;
+                    player.dashDirX = Math.cos(angle) * 900;
+                    player.dashDirY = Math.sin(angle) * 900;
+                    player.invincible = 0.18;
+                    for (let i = 0; i < 5; i++) { spawnDashTrail(player.x, player.y - player.h / 2, 0.5 + i * 0.1); }
+                }
+                if (player.attackType !== 3) {
+                    const stats = getPlayerEffectiveStats();
+                    for (const enemy of enemies) {
+                        if (enemy.hp <= 0) continue;
+                        const dx = enemy.x - player.x;
+                        const dy = (enemy.y - enemy.h / 2) - (player.y - player.h / 2);
+                        const dist = Math.sqrt(dx * dx + dy * dy);
+                        const angleToEnemy = Math.atan2(dy, dx);
+                        let angleDiff = angleToEnemy - player.facingAngle;
+                        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+                        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+                        if (dist < attackRange && Math.abs(angleDiff) < attackArc / 2) {
+                            const isCrit = Math.random() < stats.critRate;
+                            const baseDmg = stats.attack * (0.85 + Math.random() * 0.3);
+                            const dmg = Math.max(1, Math.floor(isCrit ? baseDmg * 2.2 : baseDmg) - Math.floor(Math
+                                .random() * 3));
+                            enemy.hp -= dmg;
+                            enemy.hurtFlash = 0.15;
+                            enemy.stunTimer = 0.2;
+                            enemy.aiState = 'chase';
+                            spawnDamageNumber(enemy.x, enemy.y - enemy.h, dmg, isCrit);
+                            spawnParticles(enemy.x, enemy.y - enemy.h / 2, isCrit ? 25 : 10, isCrit ? '#ffdd00' :
+                                '#ff6666', isCrit ? 250 : 150, 0.4);
+                            if (isCrit) { spawnSlashEffect(enemy.x, enemy.y - enemy.h / 2, player.facingAngle, 1,
+                                    0.6); }
+                            if (stats.lifestealValue > 0) { player.hp = Math.min(player.maxHp, player.hp + Math.floor(
+                                    dmg * stats.lifestealValue)); }
+                            if (enemy.hp <= 0) { onEnemyKilled(enemy); }
+                        }
+                    }
+                }
+            }
+
+            function onEnemyKilled(enemy) {
+                gold += enemy.xpGold;
+                spawnParticles(enemy.x, enemy.y - enemy.h / 2, 30, '#ffcc00', 180, 0.6);
+                spawnDamageNumber(enemy.x, enemy.y - enemy.h, '+' + enemy.xpGold + 'G', false);
+                let dropRate = 0.45;
+                if (enemy.isElite) dropRate = 0.75;
+                if (enemy.isBoss) dropRate = 0.95;
+                if (Math.random() < dropRate) {
+                    const eq = generateEquipment();
+                    if (enemy.isElite && Math.random() < 0.5) eq.words.push(WORD_POOL[Math.floor(Math.random() *
+                        WORD_POOL.length)]);
+                    if (enemy.isBoss && Math.random() < 0.7) eq.words.push(WORD_POOL[Math.floor(Math.random() *
+                        WORD_POOL.length)]);
+                    if (enemy.isBoss && eq.quality < 3 && Math.random() < 0.6) {
+                        eq.quality = 3;
+                        eq.qualityName = QUALITY_NAMES[3];
+                        eq.qualityColor = QUALITY_COLORS[3];
+                        eq.name = eq.qualityName + ' ' + SLOT_NAMES[eq.slotType];
+                    }
+                    inventory.push(eq);
+                    spawnDamageNumber(enemy.x + 20, enemy.y - enemy.h - 15, '掉落:' + eq.name, false);
+                }
+                const stats = getPlayerEffectiveStats();
+                if (stats.killHealValue > 0) { player.hp = Math.min(player.maxHp, player.hp + stats.killHealValue); }
+            }
+
+            function updateEnemies(dt) {
+                for (const enemy of enemies) {
+                    if (enemy.hp <= 0) continue;
+                    if (enemy.hurtFlash > 0) enemy.hurtFlash -= dt;
+                    if (enemy.stunTimer > 0) { enemy.stunTimer -= dt; continue; }
+                    if (enemy.attackCooldown > 0) enemy.attackCooldown -= dt;
+                    const dx = player.x - enemy.x;
+                    const dy = player.y - enemy.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    if (dist < enemy.detectRange && player.hp > 0 && gameState === STATE.PLAYING) {
+                        enemy.aiState = 'chase';
+                    } else if (dist > enemy.detectRange * 1.5) { enemy.aiState = 'idle'; }
+
+                    // 射手敌人射击逻辑
+                    if (enemy.isShooter && enemy.aiState === 'chase' && player.hp > 0 && gameState === STATE.PLAYING) {
+                        enemy.shootTimer -= dt;
+                        if (enemy.shootTimer <= 0 && dist < enemy.detectRange) {
+                            enemy.shootTimer = enemy.shootCooldownMin + Math.random() * (enemy.shootCooldownMax -
+                                enemy.shootCooldownMin);
+                            const bulletAngle = Math.atan2((player.y - player.h / 2) - (enemy.y - enemy.h / 2),
+                                player.x - enemy.x);
+                            const bx = enemy.x;
+                            const by = enemy.y - enemy.h / 2;
+                            spawnEnemyBullet(bx, by, bulletAngle, enemy.bulletDamage, enemy.bulletColor, enemy
+                                .bulletSpeed);
+                            spawnParticles(bx, by, 6, enemy.bulletColor, 80, 0.2);
+                        }
+                    }
+
+                    if (enemy.aiState === 'chase' && player.hp > 0 && !enemy.isShooter) {
+                        const nx = dx / (dist || 1);
+                        enemy.vx = nx * enemy.speed;
+                        const attackRange = enemy.isBoss ? 75 : 45;
+                        if (dist < attackRange && enemy.attackCooldown <= 0 && player.invincible <= 0) {
+                            enemy.attackCooldown = enemy.isBoss ? 1.5 : 1.0;
+                            if (player.attackAnim > 0 && Math.random() < 0.5) {
+                                spawnParticles(player.x, player.y - player.h / 2, 15, '#ffff88', 200, 0.35);
+                                spawnDamageNumber(player.x, player.y - player.h, '招架!', true);
+                                enemy.stunTimer = 0.35;
+                                enemy.hurtFlash = 0.2;
+                            } else {
+                                const stats = getPlayerEffectiveStats();
+                                const rawDmg = enemy.attack;
+                                const def = stats.defense;
+                                const dmg = Math.max(3, Math.floor(rawDmg - def * 0.6 + Math.random() * 6));
+                                player.hp -= dmg;
+                                player.invincible = 0.25;
+                                spawnDamageNumber(player.x, player.y - player.h, dmg, false);
+                                spawnParticles(player.x, player.y - player.h / 2, 12, '#ff4444', 120, 0.35);
+                                if (enemy.dotDamage > 0 && enemy.dotDuration > 0) {
+                                    player.dotEffects.push({
+                                        damagePerTick: enemy.dotDamage,
+                                        tickInterval: enemy.dotTickInterval,
+                                        remainingTime: enemy.dotDuration,
+                                        tickTimer: 0,
+                                    });
+                                    spawnDamageNumber(player.x + 15, player.y - player.h - 10, 'DOT!', false);
+                                }
+                                if (stats.thornsValue > 0) {
+                                    const reflectDmg = Math.floor(dmg * stats.thornsValue);
+                                    enemy.hp -= reflectDmg;
+                                    enemy.hurtFlash = 0.12;
+                                    spawnDamageNumber(enemy.x, enemy.y - enemy.h, reflectDmg, false);
+                                    if (enemy.hp <= 0) onEnemyKilled(enemy);
+                                }
+                                if (player.hp <= 0) {
+                                    player.hp = 0;
+                                    gameState = STATE.GAME_OVER;
+                                    autoReturnTimer = 3.0;
+                                    saveGame();
+                                }
+                            }
+                        }
+                    } else if (enemy.isShooter && enemy.aiState === 'chase' && player.hp > 0) {
+                        // 射手保持一定距离
+                        const idealDist = 280;
+                        if (dist > idealDist + 60) {
+                            enemy.vx = (dx / dist) * enemy.speed;
+                        } else if (dist < idealDist - 60) {
+                            enemy.vx = -(dx / dist) * enemy.speed * 0.7;
+                        } else {
+                            enemy.vx *= Math.exp(-4 * dt);
+                        }
+                    } else if (enemy.aiState === 'idle') {
+                        enemy.vx *= Math.exp(-4 * dt);
+                        enemy.aiTimer -= dt;
+                        if (enemy.aiTimer <= 0) {
+                            enemy.aiTimer = 1.5 + Math.random() * 2;
+                            enemy.patrolTarget = { x: enemy.x + (Math.random() - 0.5) * 250, y: enemy.y };
+                        }
+                        const pdx = enemy.patrolTarget.x - enemy.x;
+                        if (Math.abs(pdx) > 15) { enemy.vx = Math.sign(pdx) * enemy.speed * 0.5; }
+                    }
+                    enemy.x += enemy.vx * dt;
+                    enemy.vy += 1400 * dt;
+                    enemy.y += enemy.vy * dt;
+                    enemy.onGround = false;
+                    const eb = { x: enemy.x - enemy.w / 2, y: enemy.y - enemy.h, w: enemy.w, h: enemy.h };
+                    for (const plat of platforms) {
+                        if (rectsOverlap(eb, plat)) {
+                            resolvePlatformCollision(enemy, plat);
+                            eb.x = enemy.x - enemy.w / 2;
+                            eb.y = enemy.y - enemy.h;
+                            eb.w = enemy.w;
+                            eb.h = enemy.h;
+                        }
+                    }
+                    if (enemy.y > WORLD_H) { enemy.y = WORLD_H;
+                        enemy.vy = 0;
+                        enemy.onGround = true; }
+                    if (enemy.x < enemy.w / 2) enemy.x = enemy.w / 2;
+                    if (enemy.x > WORLD_W - enemy.w / 2) enemy.x = WORLD_W - enemy.w / 2;
+                }
+                enemies = enemies.filter(e => e.hp > 0 || e.hurtFlash > 0 || e.stunTimer > 0);
+                const diffConfig = DIFFICULTY_CONFIG[selectedDifficulty];
+                const keepCount = diffConfig.keepEnemies;
+                if (enemies.filter(e => e.hp > 0).length < keepCount && gameState === STATE.PLAYING) {
+                    const spawnCount = Math.max(1, Math.floor(diffConfig.spawnRate * 2));
+                    const statMult = diffConfig.enemyStatMultiplier;
+                    for (let i = 0; i < spawnCount; i++) {
+                        const sp = { x: 200 + Math.random() * (WORLD_W - 400), y: 1300 };
+                        const roll = Math.random();
+                        if (roll < diffConfig.bossRespawnChance && selectedDifficulty >= 3) {
+                            const enemy = createEnemyFromType(BOSS_TYPE, sp.x, sp.y, statMult);
+                            enemies.push(enemy);
+                        } else if (roll < diffConfig.eliteChance + diffConfig.bossRespawnChance && diffConfig
+                            .eliteChance > 0) {
+                            const shooterChance = diffConfig.shooterChance || 0;
+                            if (selectedDifficulty >= 2 && Math.random() < shooterChance) {
+                                const enemy = createEnemyFromType(SHOOTER_ELITE_TYPE, sp.x, sp.y, statMult);
+                                enemies.push(enemy);
+                            } else {
+                                const enemy = createEnemyFromType(ELITE_TYPE, sp.x, sp.y, statMult);
+                                enemies.push(enemy);
+                            }
+                        } else {
+                            const typeIdx = Math.floor(Math.random() * ENEMY_TYPES.length);
+                            const type = ENEMY_TYPES[typeIdx];
+                            const enemy = createEnemyFromType(type, sp.x, sp.y, statMult);
+                            enemies.push(enemy);
+                        }
+                    }
+                }
+            }
+
+            function updateEnemyBullets(dt) {
+                for (const bullet of enemyBullets) {
+                    bullet.x += bullet.vx * dt;
+                    bullet.y += bullet.vy * dt;
+                    bullet.life -= dt;
+                    if (bullet.life <= 0) continue;
+                    // 检测与玩家的碰撞
+                    if (player.hp > 0 && player.invincible <= 0 && gameState === STATE.PLAYING) {
+                        const pdx = player.x - bullet.x;
+                        const pdy = (player.y - player.h / 2) - bullet.y;
+                        const pdist = Math.sqrt(pdx * pdx + pdy * pdy);
+                        if (pdist < bullet.radius + player.w / 2 + 4) {
+                            const stats = getPlayerEffectiveStats();
+                            const dmg = Math.max(3, Math.floor(bullet.damage - stats.defense * 0.4 + Math.random() *
+                                5));
+                            player.hp -= dmg;
+                            player.invincible = 0.2;
+                            bullet.life = 0;
+                            spawnDamageNumber(player.x, player.y - player.h, dmg, false);
+                            spawnParticles(player.x, player.y - player.h / 2, 10, '#dd66ff', 130, 0.35);
+                            if (player.hp <= 0) {
+                                player.hp = 0;
+                                gameState = STATE.GAME_OVER;
+                                autoReturnTimer = 3.0;
+                                saveGame();
+                            }
+                        }
+                    }
+                }
+                enemyBullets = enemyBullets.filter(b => b.life > 0 && b.x > -200 && b.x < WORLD_W + 200 && b.y > -200 &&
+                    b.y < WORLD_H + 200);
+            }
+
+            function updateSlashProjectiles(dt) {
+                for (const proj of slashProjectiles) {
+                    proj.x += proj.vx * dt;
+                    proj.y += proj.vy * dt;
+                    proj.life -= dt;
+                    const stats = getPlayerEffectiveStats();
+                    // 检测按钮
+                    for (const btn of goalButtons) {
+                        if (btn.pressed) continue;
+                        if (proj.hitButtons && proj.hitButtons.has(btn)) continue;
+                        const bdx = btn.x + btn.w / 2 - proj.x;
+                        const bdy = btn.y + btn.h / 2 - proj.y;
+                        const bdist = Math.sqrt(bdx * bdx + bdy * bdy);
+                        if (bdist < proj.w / 2 + btn.w / 2 + 8) {
+                            if (!proj.hitButtons) proj.hitButtons = new Set();
+                            proj.hitButtons.add(btn);
+                            btn.pressed = true;
+                            buttonsActivated++;
+                            spawnParticles(btn.x + btn.w / 2, btn.y + btn.h / 2, 35, '#ffdd00', 250, 0.7);
+                            spawnDamageNumber(btn.x + btn.w / 2, btn.y, '按钮激活!', true);
+                            spawnSlashEffect(btn.x + btn.w / 2, btn.y + btn.h / 2, 0, 2, 1.2);
+                            console.log(`🔘 按钮已激活! (${buttonsActivated}/${TOTAL_BUTTONS})`);
+                        }
+                    }
+                    // 检测敌人
+                    for (const enemy of enemies) {
+                        if (enemy.hp <= 0) continue;
+                        if (proj.hitEnemies.has(enemy)) continue;
+                        const edx = enemy.x - proj.x;
+                        const edy = (enemy.y - enemy.h / 2) - proj.y;
+                        const edist = Math.sqrt(edx * edx + edy * edy);
+                        if (edist < proj.w / 2 + enemy.w / 2 + 10) {
+                            proj.hitEnemies.add(enemy);
+                            const isCrit = Math.random() < stats.critRate;
+                            const dmg = Math.max(1, Math.floor(isCrit ? proj.damage * 1.6 : proj.damage) - Math.floor(
+                                Math.random() * 3));
+                            enemy.hp -= dmg;
+                            enemy.hurtFlash = 0.15;
+                            enemy.stunTimer = 0.25;
+                            enemy.aiState = 'chase';
+                            spawnDamageNumber(enemy.x, enemy.y - enemy.h, dmg, isCrit);
+                            spawnParticles(enemy.x, enemy.y - enemy.h / 2, isCrit ? 30 : 15, isCrit ? '#ffdd00' :
+                                '#cc88ff', isCrit ? 280 : 180, 0.45);
+                            if (isCrit) { spawnSlashEffect(enemy.x, enemy.y - enemy.h / 2, proj.angle, 1, 0.7); }
+                            if (stats.lifestealValue > 0) { player.hp = Math.min(player.maxHp, player.hp + Math.floor(
+                                    dmg * stats.lifestealValue)); }
+                            if (enemy.hp <= 0) { onEnemyKilled(enemy); }
+                        }
+                    }
+                    if (Math.random() < 0.6) { spawnParticles(proj.x, proj.y, 2, '#5533aa', 60, 0.2); }
+                }
+                slashProjectiles = slashProjectiles.filter(p => p.life > 0 && p.x > -100 && p.x < WORLD_W + 100 && p.y >
+                    -100 && p.y < WORLD_H + 100);
+            }
+
+            function updateParticles(dt) {
+                for (const p of particles) { p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                    p.life -= dt; }
+                particles = particles.filter(p => p.life > 0);
+                for (const s of slashEffects) { s.life -= dt; }
+                slashEffects = slashEffects.filter(s => s.life > 0);
+                for (const d of damageNumbers) { d.y += d.vy * dt;
+                    d.life -= dt; }
+                damageNumbers = damageNumbers.filter(d => d.life > 0);
+                for (const t of dashTrails) { t.life -= dt; }
+                dashTrails = dashTrails.filter(t => t.life > 0);
+            }
+
+            function update(dt) {
+                if (gameState === STATE.VICTORY || gameState === STATE.GAME_OVER) {
+                    autoReturnTimer -= dt;
+                    if (autoReturnTimer <= 0) {
+                        gameState = STATE.MENU;
+                        autoReturnTimer = 0;
+                        resetPlayer();
+                        spawnEnemies();
+                        slashProjectiles = [];
+                        enemyBullets = [];
+                    }
+                    updateParticles(dt);
+                    updateSlashProjectiles(dt);
+                    updateEnemyBullets(dt);
+                    return;
+                }
+                if (gameState !== STATE.PLAYING) {
+                    updateParticles(dt);
+                    updateSlashProjectiles(dt);
+                    updateEnemyBullets(dt);
+                    return;
+                }
+                const cappedDt = Math.min(dt, 0.1);
+                gameTime += cappedDt;
+                updatePlayer(cappedDt);
+                updateEnemies(cappedDt);
+                updateParticles(cappedDt);
+                updateSlashProjectiles(cappedDt);
+                updateEnemyBullets(cappedDt);
+                camera.targetX = player.x - W / 2;
+                camera.targetY = player.y - H / 2;
+                camera.x += (camera.targetX - camera.x) * 12 * cappedDt;
+                camera.y += (camera.targetY - camera.y) * 12 * cappedDt;
+                camera.x = Math.max(0, Math.min(WORLD_W - W, camera.x));
+                camera.y = Math.max(0, Math.min(WORLD_H - H, camera.y));
+            }
+
+            // --- 渲染 ---
+            function worldToScreen(wx, wy) {
+                return { x: wx - camera.x, y: wy - camera.y };
+            }
+
+            function drawRectWorld(x, y, w, h, color) {
+                const s = worldToScreen(x, y);
+                ctx.fillStyle = color;
+                ctx.fillRect(s.x, s.y - h, w, h);
+            }
+
+            function drawMap() {
+                ctx.fillStyle = '#1a1a28';
+                ctx.fillRect(0, 0, W, H);
+                ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+                ctx.lineWidth = 1;
+                const gridSize = 50;
+                const startX = -(camera.x % gridSize);
+                const startY = -(camera.y % gridSize);
+                for (let gx = startX; gx < W; gx += gridSize) {
+                    ctx.beginPath();
+                    ctx.moveTo(gx, 0);
+                    ctx.lineTo(gx, H);
+                    ctx.stroke();
+                }
+                for (let gy = startY; gy < H; gy += gridSize) {
+                    ctx.beginPath();
+                    ctx.moveTo(0, gy);
+                    ctx.lineTo(W, gy);
+                    ctx.stroke();
+                }
+                for (const deco of mapDecorations) {
+                    if (deco.isGoal) {
+                        const s = worldToScreen(deco.x, deco.y);
+                        if (s.x > -100 && s.x < W + 100 && s.y > -100 && s.y < H + 100) {
+                            const isActive = buttonsActivated >= TOTAL_BUTTONS;
+                            const glowAlpha = isActive ? (0.5 + Math.sin(gameTime * 3) * 0.3) : 0.15;
+                            const glowColor = isActive ? '255,220,50' : '100,100,100';
+                            const grad = ctx.createRadialGradient(s.x, s.y - deco.h / 2, 10, s.x, s.y - deco.h / 2, 70);
+                            grad.addColorStop(0, `rgba(${glowColor},${glowAlpha+0.3})`);
+                            grad.addColorStop(0.5, `rgba(${glowColor},${glowAlpha})`);
+                            grad.addColorStop(1, 'rgba(100,100,100,0)');
+                            ctx.fillStyle = grad;
+                            ctx.fillRect(s.x - 70, s.y - deco.h - 70, 140, 140);
+                            ctx.fillStyle = isActive ? '#ffdd00' : '#555';
+                            ctx.fillRect(s.x - deco.w / 2, s.y - deco.h, deco.w, deco.h);
+                            ctx.strokeStyle = isActive ? '#fff' : '#777';
+                            ctx.lineWidth = isActive ? 3 : 2;
+                            ctx.strokeRect(s.x - deco.w / 2, s.y - deco.h, deco.w, deco.h);
+                            ctx.fillStyle = isActive ? '#000' : '#888';
+                            ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                            ctx.textAlign = 'center';
+                            ctx.fillText(isActive ? '终点' : '🔒锁定', s.x, s.y - deco.h / 2 + 6);
+                            ctx.fillText(isActive ? '🏁' : '🔒', s.x, s.y - deco.h - 15);
+                            if (!isActive) {
+                                ctx.fillStyle = '#ff8888';
+                                ctx.font = 'bold 11px "PingFang SC","Microsoft YaHei",sans-serif';
+                                ctx.fillText(`需激活${TOTAL_BUTTONS}个按钮 (${buttonsActivated}/${TOTAL_BUTTONS})`, s.x, s.y -
+                                    deco.h - 35);
+                            }
+                        }
+                    } else {
+                        const s = worldToScreen(deco.x, deco.y);
+                        if (s.x > -60 && s.x < W + 60 && s.y > -60 && s.y < H + 60) {
+                            ctx.fillStyle = deco.color;
+                            ctx.fillRect(s.x, s.y - deco.h, deco.w, deco.h);
+                            ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+                            ctx.lineWidth = 1;
+                            ctx.strokeRect(s.x, s.y - deco.h, deco.w, deco.h);
+                        }
+                    }
+                }
+                // 渲染按钮
+                for (const btn of goalButtons) {
+                    const s = worldToScreen(btn.x, btn.y);
+                    if (s.x > -60 && s.x < W + 60 && s.y > -60 && s.y < H + 60) {
+                        const pulse = 1 + Math.sin(gameTime * 4 + btn.x) * 0.08;
+                        const r = (btn.w / 2) * pulse;
+                        if (btn.pressed) {
+                            // 已激活 - 绿色发光
+                            const glowGrad = ctx.createRadialGradient(s.x + btn.w / 2, s.y + btn.h / 2, r * 0.3, s.x +
+                                btn.w / 2, s.y + btn.h / 2, r * 1.8);
+                            glowGrad.addColorStop(0, 'rgba(100,255,100,0.7)');
+                            glowGrad.addColorStop(0.6, 'rgba(30,200,30,0.4)');
+                            glowGrad.addColorStop(1, 'rgba(0,100,0,0)');
+                            ctx.fillStyle = glowGrad;
+                            ctx.beginPath();
+                            ctx.arc(s.x + btn.w / 2, s.y + btn.h / 2, r * 1.8, 0, Math.PI * 2);
+                            ctx.fill();
+                            ctx.fillStyle = '#33cc33';
+                            ctx.fillRect(s.x, s.y, btn.w, btn.h);
+                            ctx.strokeStyle = '#88ff88';
+                            ctx.lineWidth = 3;
+                            ctx.strokeRect(s.x, s.y, btn.w, btn.h);
+                            ctx.fillStyle = '#fff';
+                            ctx.font = 'bold 18px "PingFang SC","Microsoft YaHei",sans-serif';
+                            ctx.textAlign = 'center';
+                            ctx.fillText('✓', s.x + btn.w / 2, s.y + btn.h / 2 + 6);
+                        } else {
+                            // 未激活 - 红色发光
+                            const glowGrad = ctx.createRadialGradient(s.x + btn.w / 2, s.y + btn.h / 2, r * 0.3, s.x +
+                                btn.w / 2, s.y + btn.h / 2, r * 2);
+                            glowGrad.addColorStop(0, 'rgba(255,150,50,0.8)');
+                            glowGrad.addColorStop(0.5, 'rgba(255,80,20,0.5)');
+                            glowGrad.addColorStop(1, 'rgba(200,30,0,0)');
+                            ctx.fillStyle = glowGrad;
+                            ctx.beginPath();
+                            ctx.arc(s.x + btn.w / 2, s.y + btn.h / 2, r * 2, 0, Math.PI * 2);
+                            ctx.fill();
+                            ctx.fillStyle = '#ff4422';
+                            ctx.fillRect(s.x, s.y, btn.w, btn.h);
+                            ctx.strokeStyle = '#ffaa66';
+                            ctx.lineWidth = 2.5;
+                            ctx.setLineDash([3, 2]);
+                            ctx.strokeRect(s.x, s.y, btn.w, btn.h);
+                            ctx.setLineDash([]);
+                            ctx.fillStyle = '#fff';
+                            ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                            ctx.textAlign = 'center';
+                            ctx.fillText('⚡', s.x + btn.w / 2, s.y + btn.h / 2 + 6);
+                        }
+                        // 标签
+                        ctx.fillStyle = '#fff';
+                        ctx.font = 'bold 11px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.textAlign = 'center';
+                        const labelText = btn.pressed ? '已激活' : '按钮';
+                        ctx.fillText(labelText, s.x + btn.w / 2, s.y - 12);
+                    }
+                }
+                for (const plat of platforms) {
+                    const s = worldToScreen(plat.x, plat.y);
+                    if (s.x > -plat.w - 20 && s.x < W + 20 && s.y > -plat.h - 20 && s.y < H + 20) {
+                        if (plat.type === 'ground') {
+                            const grad = ctx.createLinearGradient(s.x, s.y - plat.h, s.x, s.y);
+                            grad.addColorStop(0, '#3a3a4a');
+                            grad.addColorStop(0.3, '#4a4a58');
+                            grad.addColorStop(1, '#2a2a35');
+                            ctx.fillStyle = grad;
+                            ctx.fillRect(s.x, s.y - plat.h, plat.w, plat.h);
+                            ctx.strokeStyle = '#555';
+                            ctx.lineWidth = 1.5;
+                            ctx.strokeRect(s.x, s.y - plat.h, plat.w, plat.h);
+                            ctx.fillStyle = 'rgba(255,255,255,0.06)';
+                            ctx.fillRect(s.x, s.y - plat.h, plat.w, 6);
+                        } else if (plat.type === 'platform') {
+                            ctx.fillStyle = '#5a5a6a';
+                            ctx.fillRect(s.x, s.y - plat.h, plat.w, plat.h);
+                            ctx.strokeStyle = '#777';
+                            ctx.lineWidth = 1.5;
+                            ctx.strokeRect(s.x, s.y - plat.h, plat.w, plat.h);
+                            ctx.fillStyle = 'rgba(255,255,255,0.1)';
+                            ctx.fillRect(s.x, s.y - plat.h, plat.w, 4);
+                        } else if (plat.type === 'wall') {
+                            ctx.fillStyle = '#555568';
+                            ctx.fillRect(s.x, s.y - plat.h, plat.w, plat.h);
+                            ctx.strokeStyle = '#666';
+                            ctx.lineWidth = 1;
+                            ctx.strokeRect(s.x, s.y - plat.h, plat.w, plat.h);
+                        }
+                    }
+                }
+            }
+
+            function drawPlayer() {
+                const s = worldToScreen(player.x, player.y);
+                if (player.invincible > 0 && Math.floor(player.invincible * 30) % 2 === 0) return;
+                for (const trail of player.trailPositions) {
+                    const ts = worldToScreen(trail.x, trail.y);
+                    const alpha = trail.life / trail.maxLife * 0.35;
+                    ctx.fillStyle = `rgba(180,200,255,${alpha})`;
+                    ctx.fillRect(ts.x - player.w / 2, ts.y - player.h, player.w, player.h);
+                    ctx.strokeStyle = `rgba(200,220,255,${alpha})`;
+                    ctx.lineWidth = 1.5;
+                    ctx.strokeRect(ts.x - player.w / 2, ts.y - player.h, player.w, player.h);
+                }
+                for (const trail of dashTrails) {
+                    const ts = worldToScreen(trail.x, trail.y);
+                    const alpha = trail.life / trail.maxLife * trail.alpha;
+                    ctx.fillStyle = `rgba(140,180,255,${alpha})`;
+                    ctx.fillRect(ts.x - player.w / 2, ts.y - player.h, player.w, player.h);
+                    ctx.strokeStyle = `rgba(180,210,255,${alpha+0.15})`;
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(ts.x - player.w / 2, ts.y - player.h, player.w, player.h);
+                }
+                const bodyGrad = ctx.createLinearGradient(s.x, s.y - player.h, s.x, s.y);
+                bodyGrad.addColorStop(0, '#8899cc');
+                bodyGrad.addColorStop(0.5, '#6677aa');
+                bodyGrad.addColorStop(1, '#445577');
+                ctx.fillStyle = bodyGrad;
+                ctx.fillRect(s.x - player.w / 2, s.y - player.h, player.w, player.h);
+                ctx.strokeStyle = '#aabbee';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(s.x - player.w / 2, s.y - player.h, player.w, player.h);
+                const eyeX = s.x + Math.cos(player.facingAngle) * 8;
+                const eyeY = s.y - player.h + 12;
+                ctx.fillStyle = '#fff';
+                ctx.beginPath();
+                ctx.arc(eyeX, eyeY, 4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#111';
+                ctx.beginPath();
+                ctx.arc(eyeX + Math.cos(player.facingAngle) * 2, eyeY, 2, 0, Math.PI * 2);
+                ctx.fill();
+                const weaponTipX = s.x + Math.cos(player.facingAngle) * 22;
+                const weaponTipY = s.y - player.h / 2 + Math.sin(player.facingAngle) * 22;
+                ctx.strokeStyle = '#ddeeff';
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.moveTo(s.x, s.y - player.h / 2);
+                ctx.lineTo(weaponTipX, weaponTipY);
+                ctx.stroke();
+                ctx.fillStyle = '#fff';
+                ctx.beginPath();
+                ctx.arc(weaponTipX, weaponTipY, 3, 0, Math.PI * 2);
+                ctx.fill();
+                if (!player.onGround && player.jumpCount < 2) {
+                    const dotX = s.x;
+                    const dotY = s.y - player.h - 15;
+                    ctx.fillStyle = '#aaddff';
+                    ctx.beginPath();
+                    ctx.arc(dotX, dotY, 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    if (player.jumpCount === 0) {
+                        ctx.fillStyle = '#fff';
+                        ctx.beginPath();
+                        ctx.arc(dotX + 12, dotY, 4, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+                if (player.dotEffects.length > 0) {
+                    const dotIconX = s.x;
+                    const dotIconY = s.y - player.h - 25;
+                    ctx.fillStyle = '#ff4400';
+                    ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('🔥' + player.dotEffects.length, dotIconX, dotIconY);
+                }
+            }
+
+            function drawEnemies() {
+                for (const enemy of enemies) {
+                    if (enemy.hp <= 0) continue;
+                    const s = worldToScreen(enemy.x, enemy.y);
+                    if (s.x < -80 || s.x > W + 80 || s.y < -80 || s.y > H + 80) continue;
+                    const flashColor = enemy.hurtFlash > 0 ? '#ffffff' : enemy.color;
+                    const bodyGrad = ctx.createLinearGradient(s.x, s.y - enemy.h, s.x, s.y);
+                    bodyGrad.addColorStop(0, flashColor);
+                    bodyGrad.addColorStop(1, 'rgba(0,0,0,0.4)');
+                    ctx.fillStyle = bodyGrad;
+                    ctx.fillRect(s.x - enemy.w / 2, s.y - enemy.h, enemy.w, enemy.h);
+                    ctx.strokeStyle = enemy.isBoss ? '#ff4444' : (enemy.isElite ? '#ff8844' : 'rgba(255,255,255,0.5)');
+                    ctx.lineWidth = enemy.isBoss ? 3.5 : (enemy.isElite ? 2.5 : 1.5);
+                    ctx.strokeRect(s.x - enemy.w / 2, s.y - enemy.h, enemy.w, enemy.h);
+                    if (enemy.isBoss) {
+                        ctx.strokeStyle = 'rgba(255,0,60,0.5)';
+                        ctx.lineWidth = 6;
+                        ctx.strokeRect(s.x - enemy.w / 2 - 3, s.y - enemy.h - 3, enemy.w + 6, enemy.h + 6);
+                    }
+                    if (enemy.isElite && !enemy.isBoss) {
+                        const eliteStrokeColor = enemy.isShooter ? 'rgba(200,100,255,0.5)' :
+                            'rgba(255,130,40,0.4)';
+                        ctx.strokeStyle = eliteStrokeColor;
+                        ctx.lineWidth = 3;
+                        ctx.setLineDash([4, 4]);
+                        ctx.strokeRect(s.x - enemy.w / 2 - 2, s.y - enemy.h - 2, enemy.w + 4, enemy.h + 4);
+                        ctx.setLineDash([]);
+                    }
+                    const dx = player.x - enemy.x;
+                    const lookX = s.x + Math.sign(dx) * 6;
+                    const eyeColor = enemy.isBoss ? '#ff0' : (enemy.isShooter ? '#f0f' : (enemy.isElite ? '#f80' :
+                        '#ff0'));
+                    ctx.fillStyle = eyeColor;
+                    ctx.beginPath();
+                    ctx.arc(lookX, s.y - enemy.h + 12, enemy.isBoss ? 5 : 3, 0, Math.PI * 2);
+                    ctx.fill();
+                    // 射手标记
+                    if (enemy.isShooter) {
+                        ctx.fillStyle = '#ff66ff';
+                        ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.textAlign = 'center';
+                        ctx.fillText('🎯', s.x, s.y - enemy.h - 18);
+                    }
+                    const barW = enemy.w + 8;
+                    const barH = enemy.isBoss ? 8 : 6;
+                    const barX = s.x - barW / 2;
+                    const barY = s.y - enemy.h - 12;
+                    ctx.fillStyle = '#300';
+                    ctx.fillRect(barX, barY, barW, barH);
+                    const hpRatio = enemy.hp / enemy.maxHp;
+                    const hpColor = hpRatio > 0.5 ? '#4f4' : hpRatio > 0.25 ? '#ff0' : '#f33';
+                    ctx.fillStyle = hpColor;
+                    ctx.fillRect(barX, barY, barW * hpRatio, barH);
+                    ctx.strokeStyle = enemy.isBoss ? '#f44' : '#fff';
+                    ctx.lineWidth = enemy.isBoss ? 2 : 1;
+                    ctx.strokeRect(barX, barY, barW, barH);
+                    ctx.fillStyle = enemy.isBoss ? '#ff4444' : (enemy.isShooter ? '#ff66ff' : (enemy.isElite ?
+                        '#ff8844' : '#ddd'));
+                    ctx.font = `${enemy.isBoss?12:10}px "PingFang SC","Microsoft YaHei",sans-serif`;
+                    ctx.textAlign = 'center';
+                    const nameLabel = enemy.isBoss ? '👑' + enemy.name : (enemy.isShooter ? '🎯' + enemy.name : (enemy
+                        .isElite ? '⭐' + enemy.name : enemy.name));
+                    ctx.fillText(nameLabel, s.x, barY - 3);
+                    if ((enemy.isElite || enemy.isBoss) && !enemy.isShooter) {
+                        ctx.fillStyle = '#ff4400';
+                        ctx.font = '9px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.fillText('🔥DOT', s.x, barY - 15);
+                    }
+                    if (enemy.isShooter) {
+                        ctx.fillStyle = '#ff66ff';
+                        ctx.font = '9px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.fillText('🔫射击+DOT', s.x, barY - 15);
+                    }
+                }
+            }
+
+            function drawEnemyBullets() {
+                for (const bullet of enemyBullets) {
+                    if (bullet.life <= 0) continue;
+                    const s = worldToScreen(bullet.x, bullet.y);
+                    if (s.x < -30 || s.x > W + 30 || s.y < -30 || s.y > H + 30) continue;
+                    const alpha = bullet.life / bullet.maxLife;
+                    const grad = ctx.createRadialGradient(s.x, s.y, bullet.radius * 0.3, s.x, s.y, bullet.radius);
+                    grad.addColorStop(0, `rgba(255,255,255,${alpha})`);
+                    grad.addColorStop(0.4,
+                        `rgba(${bullet.color.startsWith('#')?parseInt(bullet.color.slice(1,3),16)+','+parseInt(bullet.color.slice(3,5),16)+','+parseInt(bullet.color.slice(5,7),16):'200,100,255'},${alpha*0.9})`);
+                    grad.addColorStop(0.7,
+                        `rgba(${bullet.color.startsWith('#')?Math.floor(parseInt(bullet.color.slice(1,3),16)*0.4)+','+Math.floor(parseInt(bullet.color.slice(3,5),16)*0.4)+','+Math.floor(parseInt(bullet.color.slice(5,7),16)*0.4):'80,30,100'},${alpha*0.5})`);
+                    grad.addColorStop(1, 'rgba(0,0,0,0)');
+                    ctx.fillStyle = grad;
+                    ctx.beginPath();
+                    ctx.arc(s.x, s.y, bullet.radius, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = `rgba(255,255,255,${alpha*0.8})`;
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    // 拖尾
+                    const trailX = bullet.x - bullet.vx * 0.03;
+                    const trailY = bullet.y - bullet.vy * 0.03;
+                    const ts = worldToScreen(trailX, trailY);
+                    ctx.fillStyle = `rgba(${bullet.color.startsWith('#')?parseInt(bullet.color.slice(1,3),16)+','+parseInt(bullet.color.slice(3,5),16)+','+parseInt(bullet.color.slice(5,7),16):'200,100,255'},${alpha*0.4})`;
+                    ctx.beginPath();
+                    ctx.arc(ts.x, ts.y, bullet.radius * 0.7, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            function drawSlashEffects() {
+                for (const slash of slashEffects) {
+                    const s = worldToScreen(slash.x, slash.y);
+                    const progress = 1 - slash.life / slash.maxLife;
+                    const alpha = slash.life / slash.maxLife;
+                    const isProjectileSlash = slash.attackType === 3;
+                    const arcCount = isProjectileSlash ? 10 : 6;
+                    const baseColor = isProjectileSlash ? '100,80,220' : '200,220,255';
+                    for (let i = 0; i < arcCount; i++) {
+                        const offsetAlpha = alpha * (0.3 + i * 0.12);
+                        const radius = (isProjectileSlash ? 50 : 35) + i * 5 + progress * 20;
+                        const arcAngle = isProjectileSlash ? 0.7 : (slash.attackType === 2 ? 0.5 : 1.6);
+                        let startAngle, endAngle;
+                        if (slash.attackType === 0) { startAngle = slash.angle - 0.3 - arcAngle / 2;
+                            endAngle = slash.angle - 0.3 + arcAngle / 2; } else if (slash.attackType === 1) { startAngle =
+                                slash.angle + 0.3 - arcAngle / 2;
+                            endAngle = slash.angle + 0.3 + arcAngle / 2; } else { startAngle = slash.angle - arcAngle /
+                                2;
+                            endAngle = slash.angle + arcAngle / 2; }
+                        const lineWidth = (isProjectileSlash ? 3 : 2) + i * 1.5;
+                        const colorAlpha = offsetAlpha * (0.6 + i * 0.07);
+                        ctx.strokeStyle = `rgba(${baseColor},${colorAlpha})`;
+                        ctx.lineWidth = lineWidth;
+                        ctx.beginPath();
+                        ctx.arc(s.x, s.y, radius, startAngle, endAngle);
+                        ctx.stroke();
+                        if (i < (isProjectileSlash ? 4 : 3)) {
+                            ctx.strokeStyle = `rgba(255,255,255,${colorAlpha*1.3})`;
+                            ctx.lineWidth = lineWidth * 0.6;
+                            ctx.beginPath();
+                            ctx.arc(s.x, s.y, radius - 2, startAngle, endAngle);
+                            ctx.stroke();
+                        }
+                    }
+                    const flashAlpha = alpha * 0.7;
+                    const flashGrad = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, isProjectileSlash ? 35 : 25);
+                    flashGrad.addColorStop(0,
+                        `rgba(${isProjectileSlash?'200,180,255':'255,255,255'},${flashAlpha})`);
+                    flashGrad.addColorStop(1, 'rgba(255,255,255,0)');
+                    ctx.fillStyle = flashGrad;
+                    ctx.beginPath();
+                    ctx.arc(s.x, s.y, isProjectileSlash ? 35 : 25, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            function drawSlashProjectiles() {
+                for (const proj of slashProjectiles) {
+                    const s = worldToScreen(proj.x, proj.y);
+                    const alpha = proj.life / proj.maxLife;
+                    const grad = ctx.createRadialGradient(s.x, s.y, proj.h / 3, s.x, s.y, proj.w / 2);
+                    grad.addColorStop(0, `rgba(180,140,255,${alpha})`);
+                    grad.addColorStop(0.4, `rgba(80,40,180,${alpha*0.9})`);
+                    grad.addColorStop(0.7, `rgba(30,10,80,${alpha*0.6})`);
+                    grad.addColorStop(1, `rgba(10,0,30,0)`);
+                    ctx.fillStyle = grad;
+                    ctx.save();
+                    ctx.translate(s.x, s.y);
+                    ctx.rotate(proj.angle);
+                    ctx.beginPath();
+                    ctx.ellipse(0, 0, proj.w / 2, proj.h / 2, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = `rgba(200,170,255,${alpha})`;
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                    ctx.strokeStyle = `rgba(255,255,255,${alpha*0.5})`;
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
+                    ctx.restore();
+                    for (let i = 0; i < 3; i++) {
+                        const tx = proj.x - Math.cos(proj.angle) * (15 + i * 12) + (Math.random() - 0.5) * 20;
+                        const ty = proj.y - Math.sin(proj.angle) * (15 + i * 12) + (Math.random() - 0.5) * 20;
+                        const ts = worldToScreen(tx, ty);
+                        ctx.fillStyle = `rgba(150,100,220,${alpha*0.5})`;
+                        ctx.beginPath();
+                        ctx.arc(ts.x, ts.y, 3 + Math.random() * 3, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+            }
+
+            function drawParticles() {
+                for (const p of particles) {
+                    const s = worldToScreen(p.x, p.y);
+                    const alpha = p.life / p.maxLife;
+                    ctx.fillStyle = p.color.replace(')', `,${alpha})`).replace('rgb', 'rgba');
+                    if (p.color.startsWith('#')) {
+                        const hex = p.color;
+                        const r = parseInt(hex.slice(1, 3), 16);
+                        const g = parseInt(hex.slice(3, 5), 16);
+                        const b = parseInt(hex.slice(5, 7), 16);
+                        ctx.fillStyle = `rgba(${r},${g},${b},${alpha})`;
+                    }
+                    ctx.beginPath();
+                    ctx.arc(s.x, s.y, p.size * alpha, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                for (const d of damageNumbers) {
+                    const s = worldToScreen(d.x, d.y);
+                    const alpha = Math.min(1, d.life / d.maxLife * 2);
+                    const scale = d.isCrit ? 1.6 : 1.0;
+                    ctx.fillStyle = d.isCrit ? `rgba(255,200,30,${alpha})` : (d.amount >= 0 ?
+                        `rgba(255,255,255,${alpha})` : `rgba(255,100,100,${alpha})`);
+                    ctx.font = `bold ${Math.floor(16*scale)}px "PingFang SC","Microsoft YaHei",sans-serif`;
+                    ctx.textAlign = 'center';
+                    if (d.isCrit) {
+                        ctx.strokeStyle = `rgba(255,100,0,${alpha})`;
+                        ctx.lineWidth = 3;
+                        ctx.strokeText((d.amount >= 0 ? '' : '') + d.amount, s.x, s.y);
+                    }
+                    ctx.fillText((d.amount >= 0 && !d.isCrit ? '' : '') + d.amount, s.x, s.y);
+                    if (d.isCrit) {
+                        ctx.fillStyle = `rgba(255,200,30,${alpha*0.7})`;
+                        ctx.font = `bold 10px "PingFang SC","Microsoft YaHei",sans-serif`;
+                        ctx.fillText('暴击!', s.x, s.y - 18);
+                    }
+                }
+            }
+
+            function drawUI() {
+                const hpBarW = 220;
+                const hpBarH = 22;
+                const hpBarX = 20;
+                const hpBarY = 20;
+                ctx.fillStyle = 'rgba(0,0,0,0.7)';
+                ctx.fillRect(hpBarX - 4, hpBarY - 4, hpBarW + 8, hpBarH + 28);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(hpBarX - 4, hpBarY - 4, hpBarW + 8, hpBarH + 28);
+                ctx.fillStyle = '#400';
+                ctx.fillRect(hpBarX, hpBarY, hpBarW, hpBarH);
+                const hpRatio = Math.max(0, player.hp / player.maxHp);
+                const hpGrad = ctx.createLinearGradient(hpBarX, hpBarY, hpBarX + hpBarW, hpBarY);
+                hpGrad.addColorStop(0, '#ff3333');
+                hpGrad.addColorStop(0.5, '#ff5555');
+                hpGrad.addColorStop(1, '#cc2222');
+                ctx.fillStyle = hpGrad;
+                ctx.fillRect(hpBarX, hpBarY, hpBarW * hpRatio, hpBarH);
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 13px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(`HP: ${Math.floor(player.hp)}/${Math.floor(player.maxHp)}`, hpBarX + hpBarW / 2, hpBarY +
+                    hpBarH - 5);
+                if (player.dotEffects.length > 0) {
+                    ctx.fillStyle = '#ff4400';
+                    ctx.font = 'bold 11px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.fillText(`🔥DOTx${player.dotEffects.length}`,
+                        hpBarX + hpBarW / 2, hpBarY + hpBarH + 16);
+                }
+                ctx.fillStyle = '#ffcc00';
+                ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText(`🪙 ${gold}`, hpBarX, hpBarY + hpBarH + 18);
+
+                // 按钮进度
+                const btnProgressX = hpBarX + hpBarW + 25;
+                const btnProgressY = hpBarY + 8;
+                ctx.fillStyle = 'rgba(0,0,0,0.7)';
+                ctx.fillRect(btnProgressX - 4, btnProgressY - 4, 155, 28);
+                ctx.strokeStyle = buttonsActivated >= TOTAL_BUTTONS ? '#ffdd00' : '#ff8844';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(btnProgressX - 4, btnProgressY - 4, 155, 28);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 12px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                const btnIcon = buttonsActivated >= TOTAL_BUTTONS ? '✅' : '🔘';
+                ctx.fillText(`${btnIcon} 按钮: ${buttonsActivated}/${TOTAL_BUTTONS}`, btnProgressX + 6, btnProgressY + 16);
+
+                const timeStr = formatTime(gameTime);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 18px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(`⏱ ${timeStr}`, W / 2, 35);
+                const dashReady = player.dashCooldown <= 0;
+                ctx.fillStyle = dashReady ? '#4f4' : '#444';
+                ctx.font = 'bold 13px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'right';
+                ctx.fillText(dashReady ? 'Shift冲刺就绪' : `冲刺冷却: ${player.dashCooldown.toFixed(1)}s`, W - 25, 30);
+                const jumpsLeft = 2 - player.jumpCount;
+                ctx.fillStyle = jumpsLeft > 0 ? '#aaddff' : '#555';
+                ctx.font = 'bold 13px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'right';
+                ctx.fillText(`跳跃剩余: ${jumpsLeft}`, W - 25, 52);
+                ctx.fillStyle = 'rgba(255,255,255,0.6)';
+                ctx.font = '12px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'right';
+                ctx.fillText('空格:攻击 | Shift:冲刺 | W:跳跃(两连跳) | 鼠标:朝向', W - 25, 72);
+
+                // 按钮提示
+                if (buttonsActivated < TOTAL_BUTTONS) {
+                    ctx.fillStyle = 'rgba(255,200,100,0.8)';
+                    ctx.font = 'bold 12px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(`💡 寻找并攻击平台上的按钮(${buttonsActivated}/${TOTAL_BUTTONS})以解锁传送门`, W / 2, H - 20);
+                } else {
+                    ctx.fillStyle = 'rgba(100,255,100,0.8)';
+                    ctx.font = 'bold 12px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('✅ 所有按钮已激活！前往右侧金色传送门通关！', W / 2, H - 20);
+                }
+            }
+
+            function formatTime(seconds) {
+                const m = Math.floor(seconds / 60);
+                const s = Math.floor(seconds % 60);
+                const ms = Math.floor((seconds % 1) * 100);
+                return `${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}.${ms.toString().padStart(2,'0')}`;
+            }
+
+            function drawMenuItem(x, y, w, h, label, value, color = '#fff') {
+                ctx.fillStyle = 'rgba(30,30,48,0.85)';
+                ctx.fillRect(x, y, w, h);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(x, y, w, h);
+                ctx.fillStyle = '#aaa';
+                ctx.font = '12px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText(label, x + 8, y + 16);
+                ctx.fillStyle = color;
+                ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText(value, x + 8, y + 36);
+            }
+
+            function drawMenuUI() {
+                ctx.fillStyle = 'rgba(0,0,0,0.75)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 48px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('⚔️ 影 刃 ⚔️', W / 2, 80);
+                ctx.fillStyle = '#aaccff';
+                ctx.font = '18px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText('跑酷斩击 · 装备收集 · Roguelite · 剑气纵横 · 按钮解锁传送门', W / 2, 115);
+
+                const stats = getPlayerEffectiveStats();
+                const statPanelX = 50;
+                const statPanelY = 140;
+                const statPanelW = 500;
+                const statPanelH = 65;
+                ctx.fillStyle = 'rgba(20,20,40,0.9)';
+                ctx.fillRect(statPanelX, statPanelY, statPanelW, statPanelH);
+                ctx.strokeStyle = '#446';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(statPanelX, statPanelY, statPanelW, statPanelH);
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('📊 当前属性', statPanelX + 10, statPanelY + 18);
+                const statItems = [
+                    { label: '❤️ 生命值', value: Math.floor(stats.maxHp), color: '#ff6666' },
+                    { label: '⚔️ 攻击力', value: Math.floor(stats.attack), color: '#ffaa44' },
+                    { label: '💥 暴击率', value: (stats.critRate * 100).toFixed(1) + '%', color: '#ffdd44' },
+                    { label: '💨 移速', value: Math.floor(stats.moveSpeed), color: '#66ccff' },
+                ];
+                statItems.forEach((si, idx) => {
+                    const sx = statPanelX + 10 + idx * 122;
+                    ctx.fillStyle = '#aaa';
+                    ctx.font = '11px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.fillText(si.label, sx, statPanelY + 40);
+                    ctx.fillStyle = si.color;
+                    ctx.font = 'bold 15px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.fillText(String(si.value), sx, statPanelY + 58);
+                });
+
+                const panelX = 50;
+                const panelY = 215;
+                const panelW = 500;
+                const panelH = 310;
+                ctx.fillStyle = 'rgba(20,20,35,0.9)';
+                ctx.fillRect(panelX, panelY, panelW, panelH);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(panelX, panelY, panelW, panelH);
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('🎒 装备槽位', panelX + 15, panelY + 25);
+                for (let i = 0; i < 5; i++) {
+                    const sx = panelX + 20;
+                    const sy = panelY + 40 + i * 50;
+                    const sw = panelW - 40;
+                    const sh = 42;
+                    ctx.fillStyle = 'rgba(40,40,55,0.8)';
+                    ctx.fillRect(sx, sy, sw, sh);
+                    ctx.strokeStyle = equippedSlots[i] ? equippedSlots[i].qualityColor : '#444';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(sx, sy, sw, sh);
+                    ctx.fillStyle = '#aaa';
+                    ctx.font = '12px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'left';
+                    ctx.fillText(`槽位${i+1}: ${SLOT_NAMES[i]}`, sx + 8, sy + 16);
+                    if (equippedSlots[i]) {
+                        const eq = equippedSlots[i];
+                        ctx.fillStyle = eq.qualityColor;
+                        ctx.font = 'bold 13px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.fillText(eq.name + (eq.enhanceLevel > 0 ? ` +${eq.enhanceLevel}` : ''), sx + 8, sy + 34);
+                        if (eq.words && eq.words.length > 0) {
+                            ctx.fillStyle = '#ffdd88';
+                            ctx.font = '10px "PingFang SC","Microsoft YaHei",sans-serif';
+                            const wordStr = eq.words.map(w => w.name).join(',');
+                            ctx.fillText(`[${wordStr}]`, sx + 200, sy + 34);
+                        }
+                    } else {
+                        ctx.fillStyle = '#555';
+                        ctx.font = '11px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.fillText('空', sx + 8, sy + 34);
+                    }
+                }
+
+                const invX = 580;
+                const invY = 140;
+                const invW = 570;
+                const invH = 385;
+                ctx.fillStyle = 'rgba(20,20,35,0.9)';
+                ctx.fillRect(invX, invY, invW, invH);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(invX, invY, invW, invH);
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('📦 背包 (滚轮滚动,点击装备到槽位,右键卸下)', invX + 15, invY + 25);
+                ctx.fillText(`🪙 金币: ${gold}`, invX + invW - 150, invY + 25);
+
+                const itemH = 26;
+                const visibleCount = Math.floor((invH - 50) / itemH);
+                const maxScroll = Math.max(0, inventory.length - visibleCount);
+                inventoryScrollOffset = Math.max(0, Math.min(inventoryScrollOffset, maxScroll));
+                const startIdx = Math.floor(inventoryScrollOffset);
+                const endIdx = Math.min(inventory.length, startIdx + visibleCount);
+                for (let i = startIdx; i < endIdx; i++) {
+                    const eq = inventory[i];
+                    const displayIdx = i - startIdx;
+                    const ix = invX + 15;
+                    const iy = invY + 48 + displayIdx * itemH;
+                    const isSelected = selectedInventoryIndex === i;
+                    ctx.fillStyle = isSelected ? 'rgba(60,60,80,0.9)' : 'rgba(35,35,48,0.7)';
+                    ctx.fillRect(ix, iy, invW - 30, itemH - 2);
+                    if (isSelected) {
+                        ctx.strokeStyle = '#ffdd00';
+                        ctx.lineWidth = 2;
+                        ctx.strokeRect(ix, iy, invW - 30, itemH - 2);
+                    }
+                    ctx.fillStyle = eq.qualityColor;
+                    ctx.font = 'bold 11px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'left';
+                    ctx.fillText(`${eq.name}${eq.enhanceLevel>0?' +'+eq.enhanceLevel:''} [${eq.slotTypeName}]`, ix + 6,
+                        iy + 16);
+                    if (eq.words && eq.words.length > 0) {
+                        ctx.fillStyle = '#ffdd88';
+                        ctx.font = '10px "PingFang SC","Microsoft YaHei",sans-serif';
+                        const wordStr = eq.words.map(w => w.name).join(',');
+                        ctx.fillText(`词条:${wordStr}`, ix + 240, iy + 16);
+                    }
+                    if (eq.enhanceExpNeeded > 0) {
+                        const expBarW = 70;
+                        const expBarH = 5;
+                        const expBarX = ix + invW - 120;
+                        const expBarY = iy + 5;
+                        ctx.fillStyle = '#222';
+                        ctx.fillRect(expBarX, expBarY, expBarW, expBarH);
+                        const expRatio = Math.min(1, eq.enhanceExp / eq.enhanceExpNeeded);
+                        ctx.fillStyle = '#ffaa00';
+                        ctx.fillRect(expBarX, expBarY, expBarW * expRatio, expBarH);
+                        ctx.fillStyle = '#ccc';
+                        ctx.font = '8px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.fillText(`EXP:${eq.enhanceExp}/${eq.enhanceExpNeeded}`, expBarX + expBarW + 4, expBarY + 4);
+                    }
+                }
+                if (inventory.length > visibleCount) {
+                    const scrollBarX = invX + invW - 12;
+                    const scrollBarY = invY + 48;
+                    const scrollBarH = invH - 55;
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(scrollBarX, scrollBarY, 8, scrollBarH);
+                    const thumbH = Math.max(20, scrollBarH * visibleCount / inventory.length);
+                    const thumbY = scrollBarY + (scrollBarH - thumbH) * (inventoryScrollOffset / maxScroll);
+                    ctx.fillStyle = '#888';
+                    ctx.fillRect(scrollBarX, thumbY, 8, thumbH);
+                }
+
+                const diffX = 50;
+                const diffY = 535;
+                const diffW = 500;
+                const diffH = 40;
+                ctx.fillStyle = 'rgba(20,20,35,0.9)';
+                ctx.fillRect(diffX, diffY, diffW, diffH);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(diffX, diffY, diffW, diffH);
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('🎯 难度选择:', diffX + 10, diffY + 27);
+                for (let d = 0; d < DIFFICULTY_NAMES.length; d++) {
+                    const dx = diffX + 130 + d * 72;
+                    const dy = diffY + 5;
+                    const dw = 65;
+                    const dh = 30;
+                    const isSel = selectedDifficulty === d;
+                    ctx.fillStyle = isSel ? DIFFICULTY_CONFIG[d].color : 'rgba(40,40,55,0.8)';
+                    ctx.fillRect(dx, dy, dw, dh);
+                    ctx.strokeStyle = isSel ? '#fff' : '#555';
+                    ctx.lineWidth = isSel ? 2 : 1;
+                    ctx.strokeRect(dx, dy, dw, dh);
+                    ctx.fillStyle = isSel ? '#000' : '#aaa';
+                    ctx.font = 'bold 11px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(DIFFICULTY_NAMES[d], dx + dw / 2, dy + 20);
+                }
+
+                const upgX = 50;
+                const upgY = 585;
+                const upgW = 500;
+                const upgH = 85;
+                ctx.fillStyle = 'rgba(20,20,35,0.9)';
+                ctx.fillRect(upgX, upgY, upgW, upgH);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(upgX, upgY, upgW, upgH);
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('⬆ 属性升级', upgX + 15, upgY + 20);
+                const upgrades = [
+                    { name: '生命值', key: 'hp', cost: upgradeCosts.hp, lvl: upgradeLevels.hp },
+                    { name: '攻击力', key: 'attack', cost: upgradeCosts.attack, lvl: upgradeLevels.attack },
+                    { name: '暴击率', key: 'crit', cost: upgradeCosts.crit, lvl: upgradeLevels.crit },
+                    { name: '移速', key: 'speed', cost: upgradeCosts.speed, lvl: upgradeLevels.speed },
+                ];
+                upgrades.forEach((u, idx) => {
+                    const ux = upgX + 15 + idx * 120;
+                    const uy = upgY + 32;
+                    ctx.fillStyle = '#555';
+                    ctx.fillRect(ux, uy, 105, 40);
+                    ctx.fillStyle = '#fff';
+                    ctx.font = '11px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(`${u.name} Lv.${u.lvl}`, ux + 52, uy + 15);
+                    ctx.fillText(`${u.cost}G 升级`, ux + 52, uy + 33);
+                });
+
+                const btnX = 600;
+                const btnY = 535;
+                const btnW = 220;
+                const btnH = 65;
+                const btnGrad = ctx.createLinearGradient(btnX, btnY, btnX, btnY + btnH);
+                btnGrad.addColorStop(0, '#ff6600');
+                btnGrad.addColorStop(1, '#cc3300');
+                ctx.fillStyle = btnGrad;
+                ctx.fillRect(btnX, btnY, btnW, btnH);
+                ctx.strokeStyle = '#ffaa00';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(btnX, btnY, btnW, btnH);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 24px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                const diffName = DIFFICULTY_NAMES[selectedDifficulty];
+                ctx.fillText(`⚔️ 开始(${diffName})`, btnX + btnW / 2, btnY + btnH / 2 + 8);
+
+                const furnaceBtnX = 840;
+                const furnaceBtnY = 535;
+                const furnaceBtnW = 140;
+                const furnaceBtnH = 65;
+                const fGrad = ctx.createLinearGradient(furnaceBtnX, furnaceBtnY, furnaceBtnX, furnaceBtnY + furnaceBtnH);
+                fGrad.addColorStop(0, '#ff8844');
+                fGrad.addColorStop(1, '#cc4400');
+                ctx.fillStyle = fGrad;
+                ctx.fillRect(furnaceBtnX, furnaceBtnY, furnaceBtnW, furnaceBtnH);
+                ctx.strokeStyle = '#ffbb66';
+                ctx.lineWidth = 2.5;
+                ctx.strokeRect(furnaceBtnX, furnaceBtnY, furnaceBtnW, furnaceBtnH);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 18px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🔥 熔炉', furnaceBtnX + furnaceBtnW / 2, furnaceBtnY + furnaceBtnH / 2 + 6);
+
+                const trashBtnX = 990;
+                const trashBtnY = 535;
+                const trashBtnW = 140;
+                const trashBtnH = 65;
+                const tGrad = ctx.createLinearGradient(trashBtnX, trashBtnY, trashBtnX, trashBtnY + trashBtnH);
+                tGrad.addColorStop(0, '#666688');
+                tGrad.addColorStop(1, '#444466');
+                ctx.fillStyle = tGrad;
+                ctx.fillRect(trashBtnX, trashBtnY, trashBtnW, trashBtnH);
+                ctx.strokeStyle = '#8888aa';
+                ctx.lineWidth = 2.5;
+                ctx.strokeRect(trashBtnX, trashBtnY, trashBtnW, trashBtnH);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 18px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🗑 垃圾桶', trashBtnX + trashBtnW / 2, trashBtnY + trashBtnH / 2 + 6);
+
+                const saveBtnX = 600;
+                const saveBtnY = 610;
+                const saveBtnW = 130;
+                const saveBtnH = 40;
+                ctx.fillStyle = '#445';
+                ctx.fillRect(saveBtnX, saveBtnY, saveBtnW, saveBtnH);
+                ctx.strokeStyle = '#888';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(saveBtnX, saveBtnY, saveBtnW, saveBtnH);
+                ctx.fillStyle = '#fff';
+                ctx.font = '13px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('💾 手动存档', saveBtnX + saveBtnW / 2, saveBtnY + saveBtnH / 2 + 4);
+                const clearBtnX = 740;
+                const clearBtnY = 610;
+                ctx.fillStyle = '#433';
+                ctx.fillRect(clearBtnX, clearBtnY, saveBtnW, saveBtnH);
+                ctx.strokeStyle = '#866';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(clearBtnX, clearBtnY, saveBtnW, saveBtnH);
+                ctx.fillStyle = '#faa';
+                ctx.fillText('🗑 清除存档', clearBtnX + saveBtnW / 2, clearBtnY + saveBtnH / 2 + 4);
+
+                ctx.fillStyle = '#888';
+                ctx.font = '11px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText(
+                    '点击装备到槽位 | 右键槽位卸下 | 击败敌人获得装备和金币 | W两连跳 | Shift冲刺 | 剑气随机触发 | 🔥精英怪/Boss有持续伤害 | 🎯射手精英(中等+)发射子弹',
+                    W / 2, H - 10);
+            }
+
+            function drawTrashUI() {
+                ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                ctx.fillRect(0, 0, W, H);
+
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 36px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🗑 垃圾桶 - 批量出售装备', W / 2, 50);
+                ctx.fillStyle = '#ccc';
+                ctx.font = '14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText('点击背包中的装备选中/取消选中，然后点击出售按钮批量出售（有词条的装备价值+40%/词条）', W / 2, 75);
+
+                const backBtnX = 30;
+                const backBtnY = 20;
+                ctx.fillStyle = '#555';
+                ctx.fillRect(backBtnX, backBtnY, 80, 35);
+                ctx.strokeStyle = '#888';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(backBtnX, backBtnY, 80, 35);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('← 返回', backBtnX + 40, backBtnY + 24);
+
+                const trashPanelX = 50;
+                const trashPanelY = 110;
+                const trashPanelW = 350;
+                const trashPanelH = 500;
+                ctx.fillStyle = 'rgba(20,20,30,0.9)';
+                ctx.fillRect(trashPanelX, trashPanelY, trashPanelW, trashPanelH);
+                ctx.strokeStyle = '#666688';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(trashPanelX, trashPanelY, trashPanelW, trashPanelH);
+
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 18px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🗑', trashPanelX + trashPanelW / 2, trashPanelY + 60);
+                ctx.fillText('垃圾桶', trashPanelX + trashPanelW / 2, trashPanelY + 85);
+
+                let totalSellPrice = 0;
+                for (const idx of trashSelectedIndices) {
+                    if (idx < inventory.length) {
+                        const eq = inventory[idx];
+                        const wordBonus = eq.words ? eq.words.length * 0.4 : 0;
+                        totalSellPrice += Math.floor(eq.sellPrice * (1 + wordBonus));
+                    }
+                }
+                ctx.fillStyle = '#ffcc00';
+                ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText(`选中: ${trashSelectedIndices.size} 件`, trashPanelX + trashPanelW / 2, trashPanelY + 130);
+                ctx.fillText(`总价值: ${totalSellPrice}G`, trashPanelX + trashPanelW / 2, trashPanelY + 155);
+
+                const sellBtnX = trashPanelX + trashPanelW / 2 - 55;
+                const sellBtnY = trashPanelY + 180;
+                const sellBtnW = 110;
+                const sellBtnH = 40;
+                const canSell = trashSelectedIndices.size > 0;
+                const sGrad = ctx.createLinearGradient(sellBtnX, sellBtnY, sellBtnX, sellBtnY + sellBtnH);
+                if (canSell) {
+                    sGrad.addColorStop(0, '#ffcc00');
+                    sGrad.addColorStop(1, '#dd8800');
+                } else {
+                    sGrad.addColorStop(0, '#555');
+                    sGrad.addColorStop(1, '#333');
+                }
+                ctx.fillStyle = sGrad;
+                ctx.fillRect(sellBtnX, sellBtnY, sellBtnW, sellBtnH);
+                ctx.strokeStyle = canSell ? '#fff' : '#666';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(sellBtnX, sellBtnY, sellBtnW, sellBtnH);
+                ctx.fillStyle = canSell ? '#000' : '#888';
+                ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('💰 出售选中', sellBtnX + sellBtnW / 2, sellBtnY + sellBtnH / 2 + 5);
+
+                const selectAllBtnX = trashPanelX + trashPanelW / 2 - 50;
+                const selectAllBtnY = trashPanelY + 235;
+                const selectAllBtnW = 100;
+                const selectAllBtnH = 30;
+                ctx.fillStyle = '#556';
+                ctx.fillRect(selectAllBtnX, selectAllBtnY, selectAllBtnW, selectAllBtnH);
+                ctx.strokeStyle = '#888';
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(selectAllBtnX, selectAllBtnY, selectAllBtnW, selectAllBtnH);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 12px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText('全选', selectAllBtnX + selectAllBtnW / 2, selectAllBtnY + selectAllBtnH / 2 + 4);
+
+                const deselectAllBtnY = trashPanelY + 275;
+                ctx.fillStyle = '#445';
+                ctx.fillRect(selectAllBtnX, deselectAllBtnY, selectAllBtnW, selectAllBtnH);
+                ctx.strokeStyle = '#888';
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(selectAllBtnX, deselectAllBtnY, selectAllBtnW, selectAllBtnH);
+                ctx.fillStyle = '#fff';
+                ctx.fillText('取消全选', selectAllBtnX + selectAllBtnW / 2, deselectAllBtnY + selectAllBtnH / 2 + 4);
+
+                const bagX = 430;
+                const bagY = 110;
+                const bagW = 720;
+                const bagH = 500;
+                ctx.fillStyle = 'rgba(20,20,35,0.9)';
+                ctx.fillRect(bagX, bagY, bagW, bagH);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(bagX, bagY, bagW, bagH);
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('📦 背包 (滚轮滚动, 点击装备选中/取消选中)', bagX + 15, bagY + 25);
+                ctx.fillText(`🪙 ${gold}`, bagX + bagW - 120, bagY + 25);
+
+                const tItemH = 28;
+                const tVisibleCount = Math.floor((bagH - 50) / tItemH);
+                const tMaxScroll = Math.max(0, inventory.length - tVisibleCount);
+                trashScrollOffset = Math.max(0, Math.min(trashScrollOffset, tMaxScroll));
+                const tStartIdx = Math.floor(trashScrollOffset);
+                const tEndIdx = Math.min(inventory.length, tStartIdx + tVisibleCount);
+                for (let i = tStartIdx; i < tEndIdx; i++) {
+                    const eq = inventory[i];
+                    const displayIdx = i - tStartIdx;
+                    const ix = bagX + 15;
+                    const iy = bagY + 48 + displayIdx * tItemH;
+                    const isSel = trashSelectedIndices.has(i);
+                    ctx.fillStyle = isSel ? 'rgba(80,80,40,0.8)' : 'rgba(35,35,48,0.7)';
+                    ctx.fillRect(ix, iy, bagW - 30, tItemH - 2);
+                    if (isSel) {
+                        ctx.strokeStyle = '#ffdd00';
+                        ctx.lineWidth = 2;
+                        ctx.strokeRect(ix, iy, bagW - 30, tItemH - 2);
+                    }
+                    ctx.fillStyle = eq.qualityColor;
+                    ctx.font = 'bold 11px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'left';
+                    ctx.fillText(`${eq.name}${eq.enhanceLevel>0?' +'+eq.enhanceLevel:''} [${eq.slotTypeName}]`, ix + 6,
+                        iy + 18);
+                    if (eq.words && eq.words.length > 0) {
+                        ctx.fillStyle = '#ffdd88';
+                        ctx.font = '10px "PingFang SC","Microsoft YaHei",sans-serif';
+                        const wordStr = eq.words.map(w => w.name).join(',');
+                        ctx.fillText(`词条:${wordStr}`, ix + 260, iy + 18);
+                    }
+                    const wordBonus = eq.words ? eq.words.length * 0.4 : 0;
+                    const actualPrice = Math.floor(eq.sellPrice * (1 + wordBonus));
+                    ctx.fillStyle = '#ffcc00';
+                    ctx.font = '9px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'right';
+                    ctx.fillText(`${actualPrice}G`, ix + bagW - 40, iy + 18);
+                }
+                if (inventory.length > tVisibleCount) {
+                    const scrollBarX = bagX + bagW - 12;
+                    const scrollBarY = bagY + 48;
+                    const scrollBarH = bagH - 55;
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(scrollBarX, scrollBarY, 8, scrollBarH);
+                    const thumbH = Math.max(20, scrollBarH * tVisibleCount / inventory.length);
+                    const thumbY = scrollBarY + (scrollBarH - thumbH) * (trashScrollOffset / Math.max(1, tMaxScroll));
+                    ctx.fillStyle = '#888';
+                    ctx.fillRect(scrollBarX, thumbY, 8, thumbH);
+                }
+            }
+
+            function drawFurnaceUI() {
+                ctx.fillStyle = 'rgba(0,0,0,0.8)';
+                ctx.fillRect(0, 0, W, H);
+
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 36px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🔥 熔炉 - 装备强化', W / 2, 50);
+                ctx.fillStyle = '#ccc';
+                ctx.font = '14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText(
+                    '将3件祭品拖入三角形顶点，将目标装备拖入中心，点击强化按钮。祭品词条会转移至目标装备！',
+                    W / 2, 75);
+
+                const backBtnX = 30;
+                const backBtnY = 20;
+                ctx.fillStyle = '#555';
+                ctx.fillRect(backBtnX, backBtnY, 80, 35);
+                ctx.strokeStyle = '#888';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(backBtnX, backBtnY, 80, 35);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 14px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('← 返回', backBtnX + 40, backBtnY + 24);
+
+                const furnacePanelX = 50;
+                const furnacePanelY = 110;
+                const furnacePanelW = 450;
+                const furnacePanelH = 500;
+                ctx.fillStyle = 'rgba(20,15,30,0.9)';
+                ctx.fillRect(furnacePanelX, furnacePanelY, furnacePanelW, furnacePanelH);
+                ctx.strokeStyle = '#664422';
+                ctx.lineWidth = 3;
+                ctx.strokeRect(furnacePanelX, furnacePanelY, furnacePanelW, furnacePanelH);
+
+                const cx = furnacePanelX + furnacePanelW / 2;
+                const cy = furnacePanelY + 200;
+                const triRadius = 130;
+                const topSlot = { x: cx, y: cy - triRadius, label: '祭品1', idx: 0 };
+                const leftSlot = { x: cx - triRadius * Math.cos(Math.PI / 6), y: cy + triRadius * Math.sin(Math.PI / 6),
+                    label: '祭品2', idx: 1 };
+                const rightSlot = { x: cx + triRadius * Math.cos(Math.PI / 6), y: cy + triRadius * Math.sin(Math.PI / 6),
+                    label: '祭品3', idx: 2 };
+                const centerSlot = { x: cx, y: cy, label: '目标', idx: 3 };
+                const allFurnaceSlots = [topSlot, leftSlot, rightSlot, centerSlot];
+
+                ctx.strokeStyle = '#886644';
+                ctx.lineWidth = 3;
+                ctx.setLineDash([8, 6]);
+                ctx.beginPath();
+                ctx.moveTo(topSlot.x, topSlot.y);
+                ctx.lineTo(leftSlot.x, leftSlot.y);
+                ctx.lineTo(rightSlot.x, rightSlot.y);
+                ctx.closePath();
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.strokeStyle = '#664422';
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([5, 8]);
+                ctx.beginPath();
+                ctx.moveTo(topSlot.x, topSlot.y);
+                ctx.lineTo(centerSlot.x, centerSlot.y);
+                ctx.moveTo(leftSlot.x, leftSlot.y);
+                ctx.lineTo(centerSlot.x, centerSlot.y);
+                ctx.moveTo(rightSlot.x, rightSlot.y);
+                ctx.lineTo(centerSlot.x, centerSlot.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                const slotRadius = 38;
+                for (const slot of allFurnaceSlots) {
+                    const isCenter = slot.idx === 3;
+                    const r = isCenter ? 45 : slotRadius;
+                    const glowAlpha = 0.3 + Math.sin(Date.now() / 1000 + slot.idx) * 0.15;
+                    const grad = ctx.createRadialGradient(slot.x, slot.y, r * 0.3, slot.x, slot.y, r);
+                    if (isCenter) {
+                        grad.addColorStop(0, `rgba(255,200,100,${glowAlpha+0.2})`);
+                        grad.addColorStop(0.6, `rgba(180,100,30,${glowAlpha})`);
+                        grad.addColorStop(1, 'rgba(60,20,0,0.6)');
+                    } else {
+                        grad.addColorStop(0, `rgba(200,150,80,${glowAlpha})`);
+                        grad.addColorStop(0.6, `rgba(120,70,20,${glowAlpha})`);
+                        grad.addColorStop(1, 'rgba(40,15,0,0.6)');
+                    }
+                    ctx.fillStyle = grad;
+                    ctx.beginPath();
+                    ctx.arc(slot.x, slot.y, r, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = isCenter ? '#ffaa44' : '#997744';
+                    ctx.lineWidth = isCenter ? 3 : 2;
+                    ctx.stroke();
+                    ctx.fillStyle = '#ccc';
+                    ctx.font = 'bold 12px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(slot.label, slot.x, slot.y - r - 10);
+
+                    const placedEq = furnaceSlots[slot.idx];
+                    if (placedEq) {
+                        ctx.fillStyle = placedEq.qualityColor;
+                        ctx.font = 'bold 10px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.fillText(placedEq.name.substring(0, 8), slot.x, slot.y - 4);
+                        if (placedEq.enhanceLevel > 0) {
+                            ctx.fillText('+' + placedEq.enhanceLevel, slot.x, slot.y + 12);
+                        }
+                        if (placedEq.words && placedEq.words.length > 0) {
+                            ctx.fillStyle = '#ffdd88';
+                            ctx.font = '8px "PingFang SC","Microsoft YaHei",sans-serif';
+                            const wStr = placedEq.words.map(w => w.name).join(',');
+                            ctx.fillText('[' + wStr + ']', slot.x, slot.y + 22);
+                        }
+                    } else {
+                        ctx.fillStyle = 'rgba(255,255,255,0.25)';
+                        ctx.font = '10px "PingFang SC","Microsoft YaHei",sans-serif';
+                        ctx.fillText('空', slot.x, slot.y + 4);
+                    }
+                }
+
+                const enhanceBtnX = cx - 55;
+                const enhanceBtnY = cy + triRadius + 70;
+                const enhanceBtnW = 110;
+                const enhanceBtnH = 38;
+                const canEnhance = furnaceSlots[0] && furnaceSlots[1] && furnaceSlots[2] && furnaceSlots[3];
+                const eGrad = ctx.createLinearGradient(enhanceBtnX, enhanceBtnY, enhanceBtnX, enhanceBtnY + enhanceBtnH);
+                if (canEnhance) {
+                    eGrad.addColorStop(0, '#ff8800');
+                    eGrad.addColorStop(1, '#dd4400');
+                } else {
+                    eGrad.addColorStop(0, '#555');
+                    eGrad.addColorStop(1, '#333');
+                }
+                ctx.fillStyle = eGrad;
+                ctx.fillRect(enhanceBtnX, enhanceBtnY, enhanceBtnW, enhanceBtnH);
+                ctx.strokeStyle = canEnhance ? '#ffcc00' : '#666';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(enhanceBtnX, enhanceBtnY, enhanceBtnW, enhanceBtnH);
+                ctx.fillStyle = canEnhance ? '#fff' : '#888';
+                ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('⚡ 强化', enhanceBtnX + enhanceBtnW / 2, enhanceBtnY + enhanceBtnH / 2 + 5);
+
+                const bagX = 530;
+                const bagY = 110;
+                const bagW = 620;
+                const bagH = 500;
+                ctx.fillStyle = 'rgba(20,20,35,0.9)';
+                ctx.fillRect(bagX, bagY, bagW, bagH);
+                ctx.strokeStyle = '#555';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(bagX, bagY, bagW, bagH);
+                ctx.fillStyle = '#ddd';
+                ctx.font = 'bold 16px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'left';
+                ctx.fillText('📦 背包 (滚轮滚动, 点击拖拽到熔炉圆圈)', bagX + 15, bagY + 25);
+                ctx.fillText(`🪙 ${gold}`, bagX + bagW - 120, bagY + 25);
+
+                const fItemH = 28;
+                const fVisibleCount = Math.floor((bagH - 50) / fItemH);
+                const fMaxScroll = Math.max(0, inventory.length - fVisibleCount);
+                furnaceScrollOffset = Math.max(0, Math.min(furnaceScrollOffset, fMaxScroll));
+                const fStartIdx = Math.floor(furnaceScrollOffset);
+                const fEndIdx = Math.min(inventory.length, fStartIdx + fVisibleCount);
+                for (let i = fStartIdx; i < fEndIdx; i++) {
+                    const eq = inventory[i];
+                    const displayIdx = i - fStartIdx;
+                    const ix = bagX + 15;
+                    const iy = bagY + 48 + displayIdx * fItemH;
+                    ctx.fillStyle = 'rgba(35,35,48,0.7)';
+                    ctx.fillRect(ix, iy, bagW - 30, fItemH - 2);
+                    ctx.fillStyle = eq.qualityColor;
+                    ctx.font = 'bold 11px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'left';
+                    ctx.fillText(`${eq.name}${eq.enhanceLevel>0?' +'+eq.enhanceLevel:''} [${eq.slotTypeName}]`, ix + 6,
+                        iy + 18);
+                    if (eq.words && eq.words.length > 0) {
+                        ctx.fillStyle = '#ffdd88';
+                        ctx.font = '10px "PingFang SC","Microsoft YaHei",sans-serif';
+                        const wordStr = eq.words.map(w => w.name).join(',');
+                        ctx.fillText(`词条:${wordStr}`, ix + 260, iy + 18);
+                    }
+                    if (eq.enhanceExpNeeded > 0 && eq.enhanceExp > 0) {
+                        const expBarW = 60;
+                        const expBarH = 4;
+                        const expBarX = ix + bagW - 145;
+                        const expBarY = iy + 6;
+                        ctx.fillStyle = '#222';
+                        ctx.fillRect(expBarX, expBarY, expBarW, expBarH);
+                        const expRatio = Math.min(1, eq.enhanceExp / eq.enhanceExpNeeded);
+                        ctx.fillStyle = '#ffaa00';
+                        ctx.fillRect(expBarX, expBarY, expBarW * expRatio, expBarH);
+                    }
+                }
+                if (inventory.length > fVisibleCount) {
+                    const scrollBarX = bagX + bagW - 12;
+                    const scrollBarY = bagY + 48;
+                    const scrollBarH = bagH - 55;
+                    ctx.fillStyle = '#333';
+                    ctx.fillRect(scrollBarX, scrollBarY, 8, scrollBarH);
+                    const thumbH = Math.max(20, scrollBarH * fVisibleCount / inventory.length);
+                    const thumbY = scrollBarY + (scrollBarH - thumbH) * (furnaceScrollOffset / Math.max(1, fMaxScroll));
+                    ctx.fillStyle = '#888';
+                    ctx.fillRect(scrollBarX, thumbY, 8, thumbH);
+                }
+
+                if (isDragging && dragItem) {
+                    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+                    ctx.font = 'bold 13px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(dragItem.name, dragScreenX, dragScreenY);
+                    ctx.fillStyle = dragItem.qualityColor;
+                    ctx.beginPath();
+                    ctx.arc(dragScreenX, dragScreenY - 15, 16, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = '#fff';
+                    ctx.lineWidth = 2;
+                    ctx.stroke();
+                    ctx.fillStyle = '#fff';
+                    ctx.font = 'bold 10px "PingFang SC","Microsoft YaHei",sans-serif';
+                    ctx.fillText('📦', dragScreenX, dragScreenY - 12);
+                }
+            }
+
+            function drawVictoryUI() {
+                ctx.fillStyle = 'rgba(0,0,0,0.6)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#ffdd00';
+                ctx.font = 'bold 50px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('🏆 通关！', W / 2, H / 2 - 40);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 22px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText(`通关时间: ${formatTime(victoryTime)}`, W / 2, H / 2 + 15);
+                ctx.fillText(`获得100金币! ${autoReturnTimer > 0 ? Math.ceil(autoReturnTimer)+'秒后返回主菜单' : '点击返回主菜单'}`, W / 2,
+                    H / 2 + 50);
+            }
+
+            function drawGameOverUI() {
+                ctx.fillStyle = 'rgba(0,0,0,0.65)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = '#ff3333';
+                ctx.font = 'bold 48px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('💀 阵亡', W / 2, H / 2 - 20);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 20px "PingFang SC","Microsoft YaHei",sans-serif';
+                ctx.fillText(`${autoReturnTimer > 0 ? Math.ceil(autoReturnTimer)+'秒后返回主菜单' : '点击返回主菜单'}`, W / 2, H / 2 + 30);
+            }
+
+            function render() {
+                ctx.clearRect(0, 0, W, H);
+                if (gameState === STATE.MENU) {
+                    if (showFurnace) {
+                        drawMap();
+                        drawEnemies();
+                        drawEnemyBullets();
+                        drawSlashProjectiles();
+                        drawPlayer();
+                        drawSlashEffects();
+                        drawParticles();
+                        drawFurnaceUI();
+                    } else if (showTrash) {
+                        drawMap();
+                        drawEnemies();
+                        drawEnemyBullets();
+                        drawSlashProjectiles();
+                        drawPlayer();
+                        drawSlashEffects();
+                        drawParticles();
+                        drawTrashUI();
+                    } else {
+                        drawMap();
+                        drawEnemies();
+                        drawEnemyBullets();
+                        drawSlashProjectiles();
+                        drawPlayer();
+                        drawSlashEffects();
+                        drawParticles();
+                        drawMenuUI();
+                    }
+                } else {
+                    drawMap();
+                    drawEnemies();
+                    drawEnemyBullets();
+                    drawSlashProjectiles();
+                    drawSlashEffects();
+                    drawParticles();
+                    drawPlayer();
+                    drawUI();
+                    if (gameState === STATE.VICTORY) drawVictoryUI();
+                    if (gameState === STATE.GAME_OVER) drawGameOverUI();
+                }
+                ctx.fillStyle = '#fff';
+                ctx.strokeStyle = '#000';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(mouseScreenX, mouseScreenY, 6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = '#ff4444';
+                ctx.beginPath();
+                ctx.arc(mouseScreenX, mouseScreenY, 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            function getFurnaceSlotAtScreen(mx, my) {
+                const furnacePanelX = 50;
+                const furnacePanelY = 110;
+                const furnacePanelW = 450;
+                const cx = furnacePanelX + furnacePanelW / 2;
+                const cy = furnacePanelY + 200;
+                const triRadius = 130;
+                const slots = [
+                    { x: cx, y: cy - triRadius, idx: 0, r: 38 },
+                    { x: cx - triRadius * Math.cos(Math.PI / 6), y: cy + triRadius * Math.sin(Math.PI / 6), idx: 1,
+                        r: 38 },
+                    { x: cx + triRadius * Math.cos(Math.PI / 6), y: cy + triRadius * Math.sin(Math.PI / 6), idx: 2,
+                        r: 38 },
+                    { x: cx, y: cy, idx: 3, r: 45 },
+                ];
+                for (const slot of slots) {
+                    const dist = Math.sqrt((mx - slot.x) ** 2 + (my - slot.y) ** 2);
+                    if (dist <= slot.r) return slot;
+                }
+                return null;
+            }
+
+            function getInventoryItemAtScreen(mx, my, bagX, bagY, bagW, bagH, scrollOffset, itemH) {
+                const visibleCount = Math.floor((bagH - 50) / itemH);
+                const startIdx = Math.floor(scrollOffset);
+                const endIdx = Math.min(inventory.length, startIdx + visibleCount);
+                for (let i = startIdx; i < endIdx; i++) {
+                    const displayIdx = i - startIdx;
+                    const ix = bagX + 15;
+                    const iy = bagY + 48 + displayIdx * itemH;
+                    if (mx >= ix && mx <= ix + bagW - 30 && my >= iy && my <= iy + itemH - 2) {
+                        return i;
+                    }
+                }
+                return -1;
+            }
+
+            canvas.addEventListener('mousemove', (e) => {
+                const rect = canvas.getBoundingClientRect();
+                mouseScreenX = e.clientX - rect.left;
+                mouseScreenY = e.clientY - rect.top;
+                mouseWorldX = mouseScreenX + camera.x;
+                mouseWorldY = mouseScreenY + camera.y;
+                if (isDragging) {
+                    dragScreenX = mouseScreenX;
+                    dragScreenY = mouseScreenY;
+                }
+            });
+
+            canvas.addEventListener('mousedown', (e) => {
+                mouseDown = true;
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+                if (gameState === STATE.MENU && showFurnace) {
+                    handleFurnaceMouseDown(mx, my, e.button);
+                    return;
+                }
+                if (gameState === STATE.MENU && showTrash) {
+                    handleTrashMouseDown(mx, my, e.button);
+                    return;
+                }
+                if (gameState === STATE.MENU && !showFurnace && !showTrash) {
+                    handleMenuClick(mx, my, e.button);
+                    return;
+                }
+                if (gameState === STATE.PLAYING && e.button === 0) {
+                    playerAttack();
+                }
+                if ((gameState === STATE.VICTORY || gameState === STATE.GAME_OVER) && e.button === 0) {
+                    gameState = STATE.MENU;
+                    autoReturnTimer = 0;
+                    resetPlayer();
+                    spawnEnemies();
+                    slashProjectiles = [];
+                    enemyBullets = [];
+                    saveGame();
+                }
+            });
+
+            canvas.addEventListener('mouseup', (e) => {
+                mouseDown = false;
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+                if (isDragging && gameState === STATE.MENU && showFurnace) {
+                    handleFurnaceMouseUp(mx, my);
+                }
+                isDragging = false;
+                dragItem = null;
+                dragFromSource = null;
+                dragFromIndex = -1;
+            });
+
+            canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+            canvas.addEventListener('wheel', (e) => {
+                if (gameState === STATE.MENU) {
+                    if (showFurnace) {
+                        furnaceScrollOffset += e.deltaY > 0 ? 1 : -1;
+                        const bagH = 500;
+                        const fItemH = 28;
+                        const fVisibleCount = Math.floor((bagH - 50) / fItemH);
+                        const fMaxScroll = Math.max(0, inventory.length - fVisibleCount);
+                        furnaceScrollOffset = Math.max(0, Math.min(furnaceScrollOffset, fMaxScroll));
+                    } else if (showTrash) {
+                        trashScrollOffset += e.deltaY > 0 ? 1 : -1;
+                        const bagH = 500;
+                        const tItemH = 28;
+                        const tVisibleCount = Math.floor((bagH - 50) / tItemH);
+                        const tMaxScroll = Math.max(0, inventory.length - tVisibleCount);
+                        trashScrollOffset = Math.max(0, Math.min(trashScrollOffset, tMaxScroll));
+                    } else {
+                        inventoryScrollOffset += e.deltaY > 0 ? 1 : -1;
+                        const invH = 385;
+                        const itemH = 26;
+                        const visibleCount = Math.floor((invH - 50) / itemH);
+                        const maxScroll = Math.max(0, inventory.length - visibleCount);
+                        inventoryScrollOffset = Math.max(0, Math.min(inventoryScrollOffset, maxScroll));
+                    }
+                }
+                e.preventDefault();
+            }, { passive: false });
+
+            function handleFurnaceMouseDown(mx, my, button) {
+                if (button !== 0) return;
+                if (mx >= 30 && mx <= 110 && my >= 20 && my <= 55) {
+                    showFurnace = false;
+                    furnaceSlots = [null, null, null, null];
+                    saveGame();
+                    return;
+                }
+                const furnacePanelX = 50;
+                const furnacePanelY = 110;
+                const furnacePanelW = 450;
+                const cx = furnacePanelX + furnacePanelW / 2;
+                const cy = furnacePanelY + 200;
+                const triRadius = 130;
+                const enhanceBtnX = cx - 55;
+                const enhanceBtnY = cy + triRadius + 70;
+                const enhanceBtnW = 110;
+                const enhanceBtnH = 38;
+                if (mx >= enhanceBtnX && mx <= enhanceBtnX + enhanceBtnW && my >= enhanceBtnY && my <= enhanceBtnY +
+                    enhanceBtnH) {
+                    performEnhance();
+                    return;
+                }
+                const slot = getFurnaceSlotAtScreen(mx, my);
+                if (slot && furnaceSlots[slot.idx] && !isDragging) {
+                    dragItem = furnaceSlots[slot.idx];
+                    dragFromSource = 'furnace_' + slot.idx;
+                    dragFromIndex = slot.idx;
+                    dragScreenX = mx;
+                    dragScreenY = my;
+                    isDragging = true;
+                    furnaceSlots[slot.idx] = null;
+                    return;
+                }
+                const bagX = 530;
+                const bagY = 110;
+                const bagW = 620;
+                const bagH = 500;
+                const invIdx = getInventoryItemAtScreen(mx, my, bagX, bagY, bagW, bagH, furnaceScrollOffset, 28);
+                if (invIdx >= 0 && !isDragging) {
+                    dragItem = inventory[invIdx];
+                    dragFromSource = 'inventory';
+                    dragFromIndex = invIdx;
+                    dragScreenX = mx;
+                    dragScreenY = my;
+                    isDragging = true;
+                    inventory.splice(invIdx, 1);
+                    return;
+                }
+            }
+
+            function handleFurnaceMouseUp(mx, my) {
+                if (!dragItem) return;
+                const slot = getFurnaceSlotAtScreen(mx, my);
+                if (slot) {
+                    if (furnaceSlots[slot.idx]) {
+                        inventory.push(furnaceSlots[slot.idx]);
+                    }
+                    furnaceSlots[slot.idx] = dragItem;
+                } else {
+                    if (dragFromSource === 'furnace_0') furnaceSlots[0] = dragItem;
+                    else if (dragFromSource === 'furnace_1') furnaceSlots[1] = dragItem;
+                    else if (dragFromSource === 'furnace_2') furnaceSlots[2] = dragItem;
+                    else if (dragFromSource === 'furnace_center') furnaceSlots[3] = dragItem;
+                    else inventory.push(dragItem);
+                }
+                dragItem = null;
+                dragFromSource = null;
+                dragFromIndex = -1;
+                isDragging = false;
+                saveGame();
+            }
+
+            function performEnhance() {
+                if (!(furnaceSlots[0] && furnaceSlots[1] && furnaceSlots[2] && furnaceSlots[3])) return;
+                const target = furnaceSlots[3];
+                const sacrifices = [furnaceSlots[0], furnaceSlots[1], furnaceSlots[2]];
+                let totalExp = 0;
+                const transferredWords = [];
+                for (const sac of sacrifices) {
+                    let exp = QUALITY_EXP_BASE[sac.quality] || 12;
+                    exp = Math.floor(exp * (1 + (sac.enhanceLevel || 0) * 0.15));
+                    if (sac.words && sac.words.length > 0) {
+                        exp = Math.floor(exp * (1 + sac.words.length * 0.15));
+                        for (const w of sac.words) {
+                            transferredWords.push(w);
+                        }
+                    }
+                    totalExp += exp;
+                }
+                if (!target.words) target.words = [];
+                for (const w of transferredWords) {
+                    if (!target.words.some(tw => tw.effect === w.effect && tw.name === w.name)) {
+                        target.words.push(w);
+                    }
+                }
+                target.enhanceExp = (target.enhanceExp || 0) + totalExp;
+                target.enhanceExpNeeded = target.enhanceExpNeeded || getEnhanceExpNeeded(target.enhanceLevel || 0);
+                let leveledUp = false;
+                while (target.enhanceExp >= target.enhanceExpNeeded) {
+                    target.enhanceExp -= target.enhanceExpNeeded;
+                    target.enhanceLevel = (target.enhanceLevel || 0) + 1;
+                    target.enhanceExpNeeded = getEnhanceExpNeeded(target.enhanceLevel);
+                    leveledUp = true;
+                    for (const key of ['attack', 'defense', 'maxHp', 'moveSpeed']) {
+                        if (target.statBonus[key]) {
+                            target.statBonus[key] = Math.floor(target.statBonus[key] * 1.06);
+                        }
+                    }
+                    if (target.statBonus.critRate) {
+                        target.statBonus.critRate = target.statBonus.critRate * 1.06;
+                    }
+                }
+                furnaceSlots[0] = null;
+                furnaceSlots[1] = null;
+                furnaceSlots[2] = null;
+                furnaceSlots[3] = target;
+                const msg = leveledUp ? '强化成功! 升级!' : `强化成功! +${totalExp}EXP`;
+                spawnDamageNumber(W / 2, H / 2, msg, leveledUp);
+                if (transferredWords.length > 0) {
+                    spawnDamageNumber(W / 2, H / 2 + 25, `词条转移: ${transferredWords.map(w=>w.name).join(',')}`, true);
+                }
+                spawnParticles(W / 2, H / 2, 40, '#ffaa00', 300, 0.7);
+                saveGame();
+            }
+
+            function handleTrashMouseDown(mx, my, button) {
+                if (button !== 0) return;
+                if (mx >= 30 && mx <= 110 && my >= 20 && my <= 55) {
+                    showTrash = false;
+                    trashSelectedIndices.clear();
+                    saveGame();
+                    return;
+                }
+                const trashPanelX = 50;
+                const trashPanelY = 110;
+                const trashPanelW = 350;
+                const sellBtnX = trashPanelX + trashPanelW / 2 - 55;
+                const sellBtnY = trashPanelY + 180;
+                const sellBtnW = 110;
+                const sellBtnH = 40;
+                if (mx >= sellBtnX && mx <= sellBtnX + sellBtnW && my >= sellBtnY && my <= sellBtnY + sellBtnH) {
+                    if (trashSelectedIndices.size > 0) {
+                        const sortedIndices = [...trashSelectedIndices].sort((a, b) => b - a);
+                        let totalGold = 0;
+                        for (const idx of sortedIndices) {
+                            if (idx < inventory.length) {
+                                const eq = inventory[idx];
+                                const wordBonus = eq.words ? eq.words.length * 0.4 : 0;
+                                totalGold += Math.floor(eq.sellPrice * (1 + wordBonus));
+                                inventory.splice(idx, 1);
+                            }
+                        }
+                        gold += totalGold;
+                        trashSelectedIndices.clear();
+                        spawnDamageNumber(W / 2, H / 2, `出售成功! +${totalGold}G`, false);
+                        spawnParticles(W / 2, H / 2, 20, '#ffcc00', 150, 0.5);
+                        saveGame();
+                    }
+                    return;
+                }
+                const selectAllBtnX = trashPanelX + trashPanelW / 2 - 50;
+                const selectAllBtnY = trashPanelY + 235;
+                const selectAllBtnW = 100;
+                const selectAllBtnH = 30;
+                if (mx >= selectAllBtnX && mx <= selectAllBtnX + selectAllBtnW && my >= selectAllBtnY && my <= selectAllBtnY +
+                    selectAllBtnH) {
+                    trashSelectedIndices.clear();
+                    for (let i = 0; i < inventory.length; i++) {
+                        trashSelectedIndices.add(i);
+                    }
+                    return;
+                }
+                const deselectAllBtnY = trashPanelY + 275;
+                if (mx >= selectAllBtnX && mx <= selectAllBtnX + selectAllBtnW && my >= deselectAllBtnY && my <=
+                    deselectAllBtnY + selectAllBtnH) {
+                    trashSelectedIndices.clear();
+                    return;
+                }
+                const bagX = 430;
+                const bagY = 110;
+                const bagW = 720;
+                const bagH = 500;
+                const invIdx = getInventoryItemAtScreen(mx, my, bagX, bagY, bagW, bagH, trashScrollOffset, 28);
+                if (invIdx >= 0) {
+                    if (trashSelectedIndices.has(invIdx)) {
+                        trashSelectedIndices.delete(invIdx);
+                    } else {
+                        trashSelectedIndices.add(invIdx);
+                    }
+                    return;
+                }
+            }
+
+            function handleMenuClick(mx, my, button) {
+                const panelX = 50;
+                const panelY = 215;
+                for (let i = 0; i < 5; i++) {
+                    const sy = panelY + 40 + i * 50;
+                    if (mx >= panelX + 20 && mx <= panelX + 480 && my >= sy && my <= sy + 42) {
+                        if (button === 2) {
+                            if (equippedSlots[i]) {
+                                inventory.push(equippedSlots[i]);
+                                equippedSlots[i] = null;
+                                saveGame();
+                            }
+                        } else if (button === 0 && inventory.length > 0) {
+                            const matchIdx = inventory.findIndex(eq => eq.slotType === i);
+                            if (matchIdx >= 0) {
+                                if (equippedSlots[i]) inventory.push(equippedSlots[i]);
+                                equippedSlots[i] = inventory.splice(matchIdx, 1)[0];
+                                selectedInventoryIndex = -1;
+                                saveGame();
+                            }
+                        }
+                        return;
+                    }
+                }
+                const invX = 580;
+                const invY = 140;
+                const invW = 570;
+                const invH = 385;
+                const itemH = 26;
+                const visibleCount = Math.floor((invH - 50) / itemH);
+                const startIdx = Math.floor(inventoryScrollOffset);
+                const endIdx = Math.min(inventory.length, startIdx + visibleCount);
+                for (let i = startIdx; i < endIdx; i++) {
+                    const displayIdx = i - startIdx;
+                    const iy = invY + 48 + displayIdx * itemH;
+                    if (mx >= invX + 15 && mx <= invX + invW - 30 && my >= iy && my <= iy + itemH - 2) {
+                        if (button === 0) {
+                            const eq = inventory[i];
+                            const slotIdx = eq.slotType;
+                            if (equippedSlots[slotIdx]) inventory.push(equippedSlots[slotIdx]);
+                            equippedSlots[slotIdx] = eq;
+                            inventory.splice(i, 1);
+                            selectedInventoryIndex = -1;
+                            saveGame();
+                        }
+                        return;
+                    }
+                }
+                const diffY = 535;
+                for (let d = 0; d < DIFFICULTY_NAMES.length; d++) {
+                    const dx = 50 + 130 + d * 72;
+                    const dy = diffY + 5;
+                    const dw = 65;
+                    const dh = 30;
+                    if (mx >= dx && mx <= dx + dw && my >= dy && my <= dy + dh) {
+                        selectedDifficulty = d;
+                        saveGame();
+                        return;
+                    }
+                }
+                const upgY = 585;
+                const upgrades = [
+                    { key: 'hp', cost: upgradeCosts.hp }, { key: 'attack', cost: upgradeCosts.attack },
+                    { key: 'crit', cost: upgradeCosts.crit }, { key: 'speed', cost: upgradeCosts.speed },
+                ];
+                for (let idx = 0; idx < 4; idx++) {
+                    const ux = 50 + 15 + idx * 120;
+                    if (mx >= ux && mx <= ux + 105 && my >= upgY + 32 && my <= upgY + 72) {
+                        const u = upgrades[idx];
+                        if (gold >= u.cost) {
+                            gold -= u.cost;
+                            upgradeLevels[u.key]++;
+                            upgradeCosts[u.key] = Math.floor(upgradeCosts[u.key] * 1.5);
+                            if (u.key === 'hp') baseStats.maxHp += 15;
+                            if (u.key === 'attack') baseStats.attack += 3;
+                            if (u.key === 'crit') baseStats.critRate += 0.015;
+                            if (u.key === 'speed') baseStats.moveSpeed += 18;
+                            saveGame();
+                        }
+                        return;
+                    }
+                }
+                if (mx >= 600 && mx <= 820 && my >= 535 && my <= 600) {
+                    startGame();
+                    return;
+                }
+                if (mx >= 840 && mx <= 980 && my >= 535 && my <= 600) {
+                    showFurnace = true;
+                    showTrash = false;
+                    furnaceSlots = [null, null, null, null];
+                    furnaceScrollOffset = 0;
+                    trashSelectedIndices.clear();
+                    return;
+                }
+                if (mx >= 990 && mx <= 1130 && my >= 535 && my <= 600) {
+                    showTrash = true;
+                    showFurnace = false;
+                    trashSelectedIndices.clear();
+                    trashScrollOffset = 0;
+                    furnaceSlots = [null, null, null, null];
+                    return;
+                }
+                if (mx >= 600 && mx <= 730 && my >= 610 && my <= 650) {
+                    saveGame();
+                    spawnDamageNumber(W / 2, H / 2, '存档成功!', false);
+                    return;
+                }
+                if (mx >= 740 && mx <= 870 && my >= 610 && my <= 650) {
+                    clearSave();
+                    gold = 200;
+                    baseStats = { maxHp: 100, attack: 15, defense: 3, critRate: 0.08, moveSpeed: 320 };
+                    upgradeLevels = { hp: 0, attack: 0, crit: 0, speed: 0 };
+                    upgradeCosts = { hp: 50, attack: 60, crit: 70, speed: 55 };
+                    equippedSlots = [null, null, null, null, null];
+                    inventory = [];
+                    initInventory();
+                    selectedDifficulty = 1;
+                    inventoryScrollOffset = 0;
+                    trashSelectedIndices.clear();
+                    spawnDamageNumber(W / 2, H / 2, '存档已清除', false);
+                    return;
+                }
+            }
+
+            function startGame() {
+                const stats = getPlayerEffectiveStats();
+                player.maxHp = stats.maxHp;
+                player.hp = stats.maxHp;
+                resetPlayer();
+                spawnEnemies();
+                slashProjectiles = [];
+                enemyBullets = [];
+                gameState = STATE.PLAYING;
+                gameTime = 0;
+                autoReturnTimer = 0;
+                showFurnace = false;
+                showTrash = false;
+                furnaceSlots = [null, null, null, null];
+                trashSelectedIndices.clear();
+                isDragging = false;
+                dragItem = null;
+                saveGame();
+            }
+
+            window.addEventListener('keydown', (e) => {
+                const key = e.key.toLowerCase();
+                keys[key] = true;
+                if ((e.key === 'Shift' || e.shiftKey) && !shiftPressed && player.dashCooldown <= 0 &&
+                    gameState === STATE.PLAYING) {
+                    shiftPressed = true;
+                    e.preventDefault();
+                    player.dashActive = 0.22;
+                    player.dashDirX = Math.cos(player.facingAngle) * 1100;
+                    player.dashDirY = Math.sin(player.facingAngle) * 1100;
+                    player.dashCooldown = 1.5;
+                    player.invincible = 0.22;
+                    spawnParticles(player.x, player.y - player.h / 2, 20, '#aaccff', 250, 0.4);
+                    for (let i = 0; i < 7; i++) { spawnDashTrail(player.x, player.y - player.h / 2, 0.25 + i * 0.11); }
+                    const stats = getPlayerEffectiveStats();
+                    if (stats.dashCdValue > 0) player.dashCooldown *= (1 - stats.dashCdValue);
+                }
+                if (e.code === 'Space' && gameState === STATE.PLAYING) {
+                    e.preventDefault();
+                    playerAttack();
+                }
+                if ((gameState === STATE.VICTORY || gameState === STATE.GAME_OVER) && (key === 'r' || key ===
+                        'escape' || e.code === 'Space')) {
+                    gameState = STATE.MENU;
+                    autoReturnTimer = 0;
+                    resetPlayer();
+                    spawnEnemies();
+                    slashProjectiles = [];
+                    enemyBullets = [];
+                    saveGame();
+                }
+                if (key === 'escape') {
+                    if (showFurnace && gameState === STATE.MENU) {
+                        showFurnace = false;
+                        furnaceSlots = [null, null, null, null];
+                        isDragging = false;
+                        dragItem = null;
+                        saveGame();
+                        return;
+                    }
+                    if (showTrash && gameState === STATE.MENU) {
+                        showTrash = false;
+                        trashSelectedIndices.clear();
+                        saveGame();
+                        return;
+                    }
+                    if (gameState === STATE.PLAYING) {
+                        gameState = STATE.MENU;
+                        saveGame();
+                    } else if (gameState === STATE.MENU && player.hp > 0) startGame();
+                }
+            });
+
+            window.addEventListener('keyup', (e) => {
+                keys[e.key.toLowerCase()] = false;
+                if (e.key === 'Shift' || e.shiftKey) { shiftPressed = false; }
+            });
+
+            let lastTime = performance.now();
+
+            function gameLoop(timestamp) {
+                let dt = (timestamp - lastTime) / 1000;
+                if (dt <= 0) dt = 0.016;
+                if (dt > 0.2) dt = 0.2;
+                lastTime = timestamp;
+                update(dt);
+                render();
+                requestAnimationFrame(gameLoop);
+            }
+
+            camera.x = player.x - W / 2;
+            camera.y = player.y - H / 2;
+            camera.targetX = camera.x;
+            camera.targetY = camera.y;
+            mouseWorldX = player.x;
+            mouseWorldY = player.y;
+
+            console.log('⚔️ 影刃 - 跑酷斩击游戏已就绪');
+            console.log('WASD移动(W跳跃/两连跳) | 鼠标控制朝向 | 空格攻击(4种模式含剑气)');
+            console.log('Shift冲刺(向鼠标方向) | 攻击有半圆弧残影特效 | 招架:攻击中50%闪避');
+            console.log('🔘 通关条件: 攻击3个平台上的按钮解锁传送门 | 地图终点在右侧金色传送门');
+            console.log('🎯 新敌人: 暗影射手(中等+) - 远程发射子弹的精英怪');
+            console.log('🔥熔炉: 主菜单点击熔炉按钮进入 | 拖拽装备到三角形圆圈');
+            console.log('🗑垃圾桶: 批量选择装备出售 | 有词条的装备价值+40%/词条');
+            console.log('跳跃高度已提升(-900)，单跳约289像素，可从地面到达中层平台');
+
+            requestAnimationFrame(gameLoop);
+        })();
+    </script>
+</body>
+</html>
